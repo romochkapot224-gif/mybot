@@ -44,6 +44,10 @@ IMG_STARS = "https://i.postimg.cc/h43KnSR8/bf0290f4408d86d43307f23fb2577c86.jpg"
 IMG_ROBLOX = "https://i.postimg.cc/0NfqBvCY/464853807c6f0421632c7ee19e2a9ec9afef7aa9.jpg"
 IMG_PUBG = "https://i.postimg.cc/nrsbrDf3/5060874429f424d0a89c5ccd2b116abf.jpg"
 
+# ★ Картинка-баннер для вкладки Telegram.
+# Сейчас стоит картинка звёзд. Замени ссылку на свою (загрузи на postimg и вставь URL).
+IMG_TELEGRAM = IMG_STARS
+
 CATALOG = {
     "brawl": {
         "title": "Brawl Stars", "img": IMG_BRAWL,
@@ -105,6 +109,16 @@ CATALOG = {
             ("1000", "⭐ 1000 звезд - 1500₽", "1000 звезд", 1500),
         ],
     },
+    # ★ НОВОЕ: Telegram Premium. Цена в последнем числе — БАЗОВАЯ, наценка 8% прибавится сама.
+    "tgprem": {
+        "title": "Telegram Premium", "img": IMG_TELEGRAM,
+        "caption": "💎 <b>Telegram Premium</b>",
+        "items": [
+            ("1m", "💎 1 месяц", "Premium на 1 месяц", 199),
+            ("3m", "💎 3 месяца", "Premium на 3 месяца", 549),
+            ("12m", "💎 12 месяцев", "Premium на 12 месяцев", 1899),
+        ],
+    },
 }
 
 bot = Bot(token=TOKEN)
@@ -147,7 +161,7 @@ def catalog_keyboard():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🔥 Brawl Stars", callback_data="brawl"), InlineKeyboardButton(text="🎮 Steam", callback_data="steam")],
         [InlineKeyboardButton(text="🟥 Roblox", callback_data="roblox"), InlineKeyboardButton(text="🔫 PUBG", callback_data="pubg")],
-        [InlineKeyboardButton(text="⭐ Telegram Stars", callback_data="stars")],
+        [InlineKeyboardButton(text="✈️ Telegram", callback_data="telegram")],
         [InlineKeyboardButton(text="🎬 AI Studio (Нейросети)", callback_data="ai_studio")],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data="back_to_main")],
     ])
@@ -163,6 +177,25 @@ def game_keyboard(game):
             row.append(InlineKeyboardButton(text=text, callback_data=cb))
         rows.append(row)
     rows.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="back_to_catalog")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def telegram_keyboard():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⭐ Звёзды", callback_data="stars"),
+         InlineKeyboardButton(text="💎 Premium", callback_data="tgprem")],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data="back_to_catalog")],
+    ])
+
+
+def tg_premium_keyboard():
+    rows = []
+    for key, label, _name, base in CATALOG["tgprem"]["items"]:
+        rows.append([InlineKeyboardButton(
+            text=f"{label} — {int(base * MARKUP)}₽",
+            callback_data=f"buy_tgprem_{key}",
+        )])
+    rows.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="telegram")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -248,7 +281,7 @@ async def start(message: types.Message):
         "🔥 Гемы и Brawl Pass для Brawl Stars\n"
         "🟥 Robux для Roblox\n"
         "🔫 UC для PUBG Mobile\n"
-        "⭐ Telegram Stars\n"
+        "✈️ Telegram Stars и Premium\n"
         "🎬 AI Studio (услуги нейросетей)\n\n"
         "Приятных покупок! 🚀"
     )
@@ -290,6 +323,41 @@ async def support_reply(message: types.Message):
 @dp.message(F.text == "🛒 Каталог")
 async def catalog_reply(message: types.Message):
     await message.answer("🛒 Выбери игру или сервис из каталога:", reply_markup=catalog_keyboard())
+
+
+# ============================================================
+#  ✈️ ВКЛАДКА TELEGRAM — Звёзды + Premium
+#  ★ Эти два хендлера стоят ВЫШЕ общего game_menu —
+#    иначе общий перехватит кнопку tgprem. Порядок не менять!
+# ============================================================
+
+@dp.callback_query(F.data == "telegram")
+async def telegram_menu(callback: types.CallbackQuery):
+    await callback.answer()
+    await safe_delete(callback.message)
+    text = (
+        "✈️ <b>Telegram</b>\n\n"
+        "⭐ <b>Звёзды</b> — пополнение баланса на свой аккаунт\n"
+        "💎 <b>Premium</b> — подписка на 1, 3 или 12 месяцев\n\n"
+        "Что нужно?"
+    )
+    await send_card(callback.message, IMG_TELEGRAM, text, telegram_keyboard())
+
+
+@dp.callback_query(F.data == "tgprem")
+async def premium_menu(callback: types.CallbackQuery):
+    await callback.answer()
+    await safe_delete(callback.message)
+    lines = [
+        "💎 <b>Telegram Premium</b>\n",
+        "Подписка оформляется на твой аккаунт — пароль вводить не нужно, только @username.\n",
+        "Выбери срок:\n",
+    ]
+    for _key, label, _name, base in CATALOG["tgprem"]["items"]:
+        lines.append(f"• {label} — <b>{int(base * MARKUP)}₽</b>")
+    text = "\n".join(lines)
+    # ВАЖНО: тут БЕЗ картинки — обычный текст
+    await callback.message.answer(text, reply_markup=tg_premium_keyboard(), parse_mode="HTML")
 
 
 @dp.callback_query(F.data.in_(list(CATALOG)))
@@ -345,7 +413,10 @@ async def item_chosen(callback: types.CallbackQuery, state: FSMContext):
     display_name = f"{CATALOG[game]['title']} ({name})"
     await state.update_data(name=display_name, price=final_price, game=game, stars=int(key) if game == "stars" else None)
 
-    prompt = "Введи юзернейм Telegram (без @):" if game == "stars" else "Введи свой логин/ID:"
+    if game in ("stars", "tgprem"):
+        prompt = "Введи юзернейм Telegram (без @):"
+    else:
+        prompt = "Введи свой логин/ID:"
     await callback.message.answer(f"Ты выбрал {display_name}.\nК оплате: {final_price}₽.\n\n{prompt}")
     await state.set_state(BuyStates.waiting_for_id)
 
@@ -380,6 +451,8 @@ async def process_id(message: types.Message, state: FSMContext):
     data = await state.get_data()
     game = data["game"]
 
+    # Проверку получателя через MyStars делаем только для звёзд.
+    # Premium пока идёт вручную — MyStars его ещё не отдаёт.
     if game == "stars":
         msg = await message.answer("⏳ Проверяю юзернейм...")
         if not client:
@@ -396,6 +469,11 @@ async def process_id(message: types.Message, state: FSMContext):
             await msg.edit_text(f"❌ {check.telegram_message}\nПроверь написание юзернейма.")
             return
         await safe_delete(msg)
+
+    if game == "tgprem":
+        if not login or len(login) < 3:
+            await message.answer("❌ Юзернейм слишком короткий. Пришли ещё раз, без @.")
+            return
 
     oid = uuid.uuid4().hex[:12]
     orders[oid] = {
@@ -562,6 +640,15 @@ async def admin_fulfil(callback: types.CallbackQuery):
         order["mystars_order"] = str(mystars_order)
         save_orders()
         await callback.message.answer(f"MyStars заказ создан:\n{mystars_order}\n\nЕсли MyStars просит оплату, оплати его в @my_stars_tg_bot.")
+
+    if order["game"] == "tgprem":
+        await callback.message.answer(
+            f"💎 <b>Premium заказ {oid}</b>\n"
+            f"Аккаунт: <b>@{order['login']}</b>\n"
+            f"Тариф: {order['name']}\n\n"
+            "Оформи подписку вручную или через MyStars, когда он начнёт отдавать Premium.",
+            parse_mode="HTML",
+        )
 
     await callback.message.answer(
         f"Проверь выдачу заказа {oid} ({order['name']}, {order['login']}). Когда выдача готова, нажми:",
