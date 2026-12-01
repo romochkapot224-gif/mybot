@@ -22,22 +22,24 @@ MYSTARS_API_KEY = os.environ.get("MYSTARS_API_KEY")
 CRYPTOBOT_API_TOKEN = os.environ.get("CRYPTOBOT_API_TOKEN")
 YOOKASSA_SHOP_ID = os.environ.get("YOOKASSA_SHOP_ID")
 YOOKASSA_SECRET_KEY = os.environ.get("YOOKASSA_SECRET_KEY")
-CARD_NUMBER = os.environ.get("CARD_NUMBER", "не задано")
-SBP_PHONE = os.environ.get("SBP_PHONE", "не задано")
+CARD_NUMBER = os.environ.get("CARD_NUMBER", "2204 3212 6487 2797")
+SBP_PHONE = os.environ.get("SBP_PHONE", "+79145475641")
+BANK_NAME = os.environ.get("BANK_NAME", "ОЗОН БАНК")
 SUPPORT_USERNAME = os.environ.get("SUPPORT_USERNAME", "Fatty_Jerry")
 WEBHOOK_HOST = os.environ.get("WEBHOOK_URL", "https://mybot-w3ie.onrender.com")
 WEBHOOK_PATH = "/webhook"
 WEBHOOK_URL = f"{WEBHOOK_HOST}{WEBHOOK_PATH}"
 ORDERS_FILE = os.environ.get("ORDERS_FILE", "orders.json")
 MARKUP = 1.08
+STORE_NAME = os.environ.get("STORE_NAME", "GG Store")
 
 if YOOKASSA_SHOP_ID and YOOKASSA_SECRET_KEY:
     Configuration.account_id = YOOKASSA_SHOP_ID
     Configuration.secret_key = YOOKASSA_SECRET_KEY
 
-IMG_START = "https://i.postimg.cc/5yDB5CZ1/58dfdbc021d1218e2a6dec03fd8d992c-e50d6344-285f-4836-9894-ed71d863032f-(1).png"
-IMG_FAQ = "https://i.postimg.cc/66hTdnxM/edd5740c076ef1085147274e76aa9a51-82febf9d-67bf-46ad-8a5f-0d2ddf725540.jpg"
-IMG_SUPPORT = "https://i.postimg.cc/zv2WzgJ7/62749612888563fa5dbfdf8de2ed074a-ed2c0b9b-7f01-4db5-a936-7addd32dd7ad-(1).jpg"
+IMG_START = "https://i.postimg.cc/5tfxG0Hc/2fa672f70adfa4324dc62e2ae2bcda11-5a46cdcc-bfb8-48d9-aeb7-3a0445200be4.jpg"
+IMG_FAQ = "https://i.postimg.cc/YqmY2XdC/4b239577cddbb360dcedd6207f4c68b8-ec44a4f4-5483-4920-b3f7-32a558f3828e-(1).jpg"
+IMG_SUPPORT = "https://i.postimg.cc/vDRyvHR0/a11739c0852ceb2aea176641b5e16530-35001b19-88e8-40b6-8a07-cc216ae28d52.jpg"
 IMG_BRAWL = "https://i.postimg.cc/h42HmMCX/BS-Icon.webp"
 IMG_STEAM = "https://i.postimg.cc/FzzCG5P9/9a558ccddb72eda578ab6150c2ed2110.png"
 IMG_STARS = "https://i.postimg.cc/h43KnSR8/bf0290f4408d86d43307f23fb2577c86.jpg"
@@ -46,7 +48,51 @@ IMG_PUBG = "https://i.postimg.cc/nrsbrDf3/5060874429f424d0a89c5ccd2b116abf.jpg"
 
 # ★ Картинка-баннер для вкладки Telegram.
 # Сейчас стоит картинка звёзд. Замени ссылку на свою (загрузи на postimg и вставь URL).
-IMG_TELEGRAM = IMG_STARS
+IMG_TELEGRAM = IMG_START
+
+# ★ Большой FAQ. Отправляется отдельным сообщением под картинкой —
+#   в подпись к фото больше 1024 символов Telegram не пустит.
+FAQ_TEXT = (
+    "<b>1. Как сделать заказ?</b>\n"
+    "🛒 Каталог → выбираешь товар → присылаешь логин или @username → переводишь сумму → жмёшь «Проверить оплату». Дальше следим за заказом мы.\n\n"
+
+    "<b>2. Сколько ждать?</b>\n"
+    "Обычно 1–5 минут после подтверждения оплаты. Если товара нет на складе — предупредим заранее и предложим замену или возврат.\n\n"
+
+    "<b>3. Почему покупать именно у нас?</b>\n"
+    "Цены ниже официальных магазинов — работаем напрямую с поставщиками, без посредников. Ничего не нужно устанавливать, регистрировать и заводить второй аккаунт: прислал ник — получил товар.\n\n"
+
+    "<b>4. Какие гарантии, что не обманете?</b>\n"
+    "Заказ не закрывается, пока ты сам не подтвердишь, что всё пришло. Не пришло — возвращаем полную стоимость или выдаём замену. У каждого заказа есть номер и статус, история хранится и не пропадает.\n\n"
+
+    "<b>5. Как понять, что вы настоящие?</b>\n"
+    "Смотри отзывы и скриншоты выдачи в канале и чате — их оставляют реальные клиенты. Мы никогда не пишем первыми с просьбой «доплатить» и не кидаем ссылки на сторонние сайты.\n\n"
+
+    "<b>6. Вы просите пароль от аккаунта?</b>\n"
+    "Нет и ещё раз нет. Для игр нужен только логин, ID или тег, для Telegram — @username. Пароль не запрашиваем никогда. Если кто-то просит его от имени {store} — это мошенник, жалуйся в поддержку.\n\n"
+
+    "<b>7. Не забанят ли мой аккаунт?</b>\n"
+    "Пополнение идёт через официальные каналы и подарочные механики. Никаких генераторов, взломов и «серых» схем — поэтому аккаунт остаётся чистым.\n\n"
+
+    "<b>8. Оплатил, а товар не пришёл. Что делать?</b>\n"
+    "Напиши в поддержку номер заказа. Проверим статус: либо довыдадим, либо вернём деньги. Без «подождите ещё неделю».\n\n"
+
+    "<b>9. Какие способы оплаты?</b>\n"
+    "Перевод на карту, СБП и USDT. После перевода нажимаешь «Проверить оплату» — админ подтверждает и сразу запускает выдачу.\n\n"
+
+    "<b>10. Можно вернуть деньги?</b>\n"
+    "Да, если заказ ещё не выполнен. После зачисления товара на аккаунт вернуть его невозможно — предупреждаем об этом заранее.\n\n"
+
+    "<b>11. Ошибся в нике — что теперь?</b>\n"
+    "Проверяй внимательно до оплаты. Если заказ ещё не выдан — пиши в поддержку сразу, успеем поменять получателя.\n\n"
+
+    "<b>12. Заказы идут в выходные?</b>\n"
+    "Да, и в субботу, и в воскресенье. Единственное — в новогоднюю ночь выдача может занять чуть больше времени.\n\n"
+
+    "Не нашёл ответ? Жми 🆘 <b>Поддержка</b> — разберёмся."
+)
+
+
 
 CATALOG = {
     "brawl": {
@@ -273,17 +319,15 @@ def crypto_signature_ok(raw, signature):
 @dp.message(Command("start"))
 async def start(message: types.Message):
     welcome_text = (
-        "👋 <b>Добро пожаловать в наш магазин!</b>\n\n"
-        "Мы — современный сервис по пополнению аккаунтов и покупке игровых ценностей. "
-        "Наша команда делает процесс покупки максимально быстрым, удобным и безопасным для каждого клиента.\n\n"
-        "В нашем ассортименте всегда есть:\n"
-        "🎮 Пополнение Steam (рубли)\n"
-        "🔥 Гемы и Brawl Pass для Brawl Stars\n"
-        "🟥 Robux для Roblox\n"
-        "🔫 UC для PUBG Mobile\n"
-        "✈️ Telegram Stars и Premium\n"
-        "🎬 AI Studio (услуги нейросетей)\n\n"
-        "Приятных покупок! 🚀"
+        f"👋 <b>Добро пожаловать в {STORE_NAME}!</b>\n\n"
+        "Пополняем игры и Telegram без нервов: выбрал → оплатил → получил.\n\n"
+        "🎮 Steam · 🔥 Brawl Stars · 🟥 Roblox · 🔫 PUBG\n"
+        "✈️ Telegram Stars и 💎 Premium\n"
+        "🎬 AI Studio — нейросети на заказ\n\n"
+        "⚡ Выдача в среднем 1–5 минут\n"
+        "💳 Оплата: карта, СБП, USDT\n"
+        "🛡 Без паролей и без риска для аккаунта\n\n"
+        "Выбирай, что нужно 👇"
     )
     await send_card(message, IMG_START, welcome_text, main_reply_keyboard())
 
@@ -291,8 +335,8 @@ async def start(message: types.Message):
 @dp.message(F.text == "ℹ️ О нас")
 async def about_us(message: types.Message):
     about_text = (
-        "ℹ️ <b>О магазине</b>\n\n"
-        "Добро пожаловать в наш магазин! Мы — команда энтузиастов, которая делает пополнение игровых аккаунтов максимально быстрым, удобным и безопасным.\n\n"
+        f"ℹ️ <b>О {STORE_NAME}</b>\n\n"
+        f"Добро пожаловать в {STORE_NAME}! Мы — команда энтузиастов, которая делает пополнение игровых аккаунтов максимально быстрым, удобным и безопасным.\n\n"
         "Почему выбирают нас?\n"
         "⚡ <b>Скорость:</b> Мы обрабатываем заказы в течение 1–5 минут.\n"
         "🛡 <b>Безопасность:</b> Работаем только через проверенные каналы, чтобы твой аккаунт не попал под бан.\n"
@@ -305,13 +349,13 @@ async def about_us(message: types.Message):
 
 @dp.message(F.text == "❓ FAQ")
 async def faq_reply(message: types.Message):
-    faq_text = (
-        "❓ <b>Частые вопросы (FAQ)</b>\n\n"
-        "1️⃣ <b>Как оплатить?</b> Выбираете товар, вводите логин, переводите сумму и нажимаете «Проверить».\n\n"
-        "2️⃣ <b>Сколько ждать?</b> Обычно 1–5 минут после оплаты.\n\n"
-        "3️⃣ <b>Не пришло, что делать?</b> Напишите в поддержку с чеком, мы все решим."
+    # Картинка отдельно, текст отдельно: в подпись к фото 1024 символа, FAQ длиннее.
+    await send_card(
+        message, IMG_FAQ,
+        "❓ <b>Частые вопросы</b>\n\n"
+        "Собрали всё, о чём спрашивают чаще всего 👇",
     )
-    await send_card(message, IMG_FAQ, faq_text)
+    await message.answer(FAQ_TEXT.replace("{store}", STORE_NAME), parse_mode="HTML")
 
 
 @dp.message(F.text == "🆘 Поддержка")
@@ -382,7 +426,13 @@ async def ai_studio_menu(callback: types.CallbackQuery):
         "👉 <b>Для заказа напиши нашему менеджеру:</b> @barmaf_khv\n"
         "Пришли свое фото или описание, и мы обсудим детали!"
     )
-    await callback.message.answer(text, parse_mode="HTML")
+    await callback.message.answer(
+        text,
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="⬅️ Назад", callback_data="back_to_catalog")]
+        ]),
+    )
 
 
 @dp.callback_query(F.data == "back_to_catalog")
@@ -560,9 +610,21 @@ async def pay_manual(callback: types.CallbackQuery):
     await safe_delete(callback.message)
     check_keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔄 Проверить оплату", callback_data=f"check_{oid}")]])
     if kind == "card":
-        text = f"💳 <b>Перевод на карту</b>\n\nСумма: <b>{order['price']}₽</b>\nКарта: <code>{CARD_NUMBER}</code>\n\nПосле перевода нажми:"
+        text = (
+            f"💳 <b>Перевод на карту</b>\n\n"
+            f"Сумма: <b>{order['price']}₽</b>\n"
+            f"Банк: <b>{BANK_NAME}</b>\n"
+            f"Карта: <code>{CARD_NUMBER}</code>\n\n"
+            "Переведи точную сумму и нажми кнопку ниже:"
+        )
     else:
-        text = f"🏦 <b>Оплата через СБП</b>\n\nСумма: <b>{order['price']}₽</b>\nНомер: <code>{SBP_PHONE}</code>\n\nПосле перевода нажми:"
+        text = (
+            f"🏦 <b>Оплата через СБП</b>\n\n"
+            f"Сумма: <b>{order['price']}₽</b>\n"
+            f"Банк: <b>{BANK_NAME}</b>\n"
+            f"Телефон: <code>{SBP_PHONE}</code>\n\n"
+            "Переведи точную сумму и нажми кнопку ниже:"
+        )
     await callback.message.answer(text, reply_markup=check_keyboard, parse_mode="HTML")
 
 
