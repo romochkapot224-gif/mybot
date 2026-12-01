@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import hashlib
 import hmac
 import json
@@ -13,24 +14,30 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardMarkup, KeyboardButton
 from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
-from mystars_faas import MyStarsClient
+from mystars_faas import MyStarsClient, verify_webhook_signature
 from yookassa import Configuration, Payment
 
 TOKEN = os.environ["BOT_TOKEN"]
 ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))
 MYSTARS_API_KEY = os.environ.get("MYSTARS_API_KEY")
 CRYPTOBOT_API_TOKEN = os.environ.get("CRYPTOBOT_API_TOKEN")
+CRYPTO_API = "https://pay.crypt.bot/api"
 YOOKASSA_SHOP_ID = os.environ.get("YOOKASSA_SHOP_ID")
 YOOKASSA_SECRET_KEY = os.environ.get("YOOKASSA_SECRET_KEY")
 CARD_NUMBER = os.environ.get("CARD_NUMBER", "2204 3212 6487 2797")
 SBP_PHONE = os.environ.get("SBP_PHONE", "+79145475641")
 BANK_NAME = os.environ.get("BANK_NAME", "ОЗОН БАНК")
+CRYPTO_WALLET = os.environ.get("CRYPTO_WALLET", "АДРЕС_НЕ_ЗАДАН")
+CRYPTO_NETWORK = os.environ.get("CRYPTO_NETWORK", "USDT TRC-20")
+CRYPTOMUS_MERCHANT_ID = os.environ.get("CRYPTOMUS_MERCHANT_ID", "")
+CRYPTOMUS_API_KEY = os.environ.get("CRYPTOMUS_API_KEY", "")
 SUPPORT_USERNAME = os.environ.get("SUPPORT_USERNAME", "Fatty_Jerry")
 WEBHOOK_HOST = os.environ.get("WEBHOOK_URL", "https://mybot-w3ie.onrender.com")
 WEBHOOK_PATH = "/webhook"
 WEBHOOK_URL = f"{WEBHOOK_HOST}{WEBHOOK_PATH}"
 ORDERS_FILE = os.environ.get("ORDERS_FILE", "orders.json")
 MARKUP = 1.08
+MYSTARS_WEBHOOK_SECRET = os.environ.get("MYSTARS_WEBHOOK_SECRET", "")
 STORE_NAME = os.environ.get("STORE_NAME", "GG Store")
 
 if YOOKASSA_SHOP_ID and YOOKASSA_SECRET_KEY:
@@ -48,7 +55,7 @@ IMG_PUBG = "https://i.postimg.cc/nrsbrDf3/5060874429f424d0a89c5ccd2b116abf.jpg"
 
 # ★ Картинка-баннер для вкладки Telegram.
 # Сейчас стоит картинка звёзд. Замени ссылку на свою (загрузи на postimg и вставь URL).
-IMG_TELEGRAM = IMG_START
+IMG_TELEGRAM = "https://i.postimg.cc/FzL0CfQJ/e3b73816fdd89fe8e0c7be72888ed719.png"
 
 # ★ Большой FAQ. Отправляется отдельным сообщением под картинкой —
 #   в подпись к фото больше 1024 символов Telegram не пустит.
@@ -160,7 +167,6 @@ CATALOG = {
         "title": "Telegram Premium", "img": IMG_TELEGRAM,
         "caption": "💎 <b>Telegram Premium</b>",
         "items": [
-            ("1m", "💎 1 месяц", "Premium на 1 месяц", 199),
             ("3m", "💎 3 месяца", "Premium на 3 месяца", 549),
             ("12m", "💎 12 месяцев", "Premium на 12 месяцев", 1899),
         ],
@@ -461,7 +467,9 @@ async def item_chosen(callback: types.CallbackQuery, state: FSMContext):
 
     final_price = int(price * MARKUP)
     display_name = f"{CATALOG[game]['title']} ({name})"
-    await state.update_data(name=display_name, price=final_price, game=game, stars=int(key) if game == "stars" else None)
+    await state.update_data(name=display_name, price=final_price, game=game,
+                            stars=int(key) if game == "stars" else None,
+                            months=int(key[:-1]) if game == "tgprem" else None)
 
     if game in ("stars", "tgprem"):
         prompt = "Введи юзернейм Telegram (без @):"
@@ -521,9 +529,20 @@ async def process_id(message: types.Message, state: FSMContext):
         await safe_delete(msg)
 
     if game == "tgprem":
-        if not login or len(login) < 3:
-            await message.answer("❌ Юзернейм слишком короткий. Пришли ещё раз, без @.")
+        if not client:
+            await message.answer("❌ Ошибка: API-ключ MyStars не настроен.")
             return
+        msg = await message.answer("⏳ Проверяю аккаунт...")
+        try:
+            check = await asyncio.to_thread(client.check_recipient, login, type="premium", months=data.get("months"))
+        except Exception as e:
+            print(f"MYSTARS PREMIUM CHECK ERROR {login}: {type(e).__name__}: {e}", flush=True)
+            await msg.edit_text("❌ Ошибка проверки аккаунта. Попробуй позже.")
+            return
+        if not check.eligible:
+            await msg.edit_text(f"❌ {check.telegram_message}\nПроверь написание юзернейма.")
+            return
+        await safe_delete(msg)
 
     oid = uuid.uuid4().hex[:12]
     orders[oid] = {
@@ -534,6 +553,8 @@ async def process_id(message: types.Message, state: FSMContext):
         "price": data["price"],
         "game": game,
         "stars": data.get("stars"),
+        "months": data.get("months"),
+        "mystars_id": None,
         "status": "new",
     }
     save_orders()
@@ -542,10 +563,13 @@ async def process_id(message: types.Message, state: FSMContext):
     buttons = []
     if CRYPTOBOT_API_TOKEN:
         buttons.append([InlineKeyboardButton(text="💎 Оплатить криптой (USDT)", callback_data=f"pay_crypto_{oid}")])
+    if CRYPTOMUS_MERCHANT_ID and CRYPTOMUS_API_KEY:
+        buttons.append([InlineKeyboardButton(text="🟣 Оплатить криптой (Авто)", callback_data=f"pay_cryptomus_{oid}")])
     if YOOKASSA_SHOP_ID and YOOKASSA_SECRET_KEY:
         buttons.append([InlineKeyboardButton(text="💳 Оплатить картой (Авто)", callback_data=f"pay_yookassa_{oid}")])
     buttons.append([InlineKeyboardButton(text="💳 Перевод на карту (Вручную)", callback_data=f"pay_card_{oid}")])
     buttons.append([InlineKeyboardButton(text="🏦 СБП (Вручную)", callback_data=f"pay_sbp_{oid}")])
+    buttons.append([InlineKeyboardButton(text="🪙 USDT на кошелёк (Вручную)", callback_data=f"pay_usdt_{oid}")])
 
     await message.answer(
         f"Отлично! Логин/ID: {login}\nСумма к оплате: {data['price']}₽.\n\nВыбери способ оплаты:",
@@ -564,6 +588,9 @@ async def pay_crypto(callback: types.CallbackQuery):
     if not invoice:
         await callback.message.answer("❌ Ошибка при создании счета. Попробуй позже или выбери ручную оплату.")
         return
+    order["invoice_id"] = str(invoice["invoice_id"])
+    order["method"] = "crypto"
+    save_orders()
     keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="💸 Оплатить криптой", url=invoice["bot_invoice_url"])]])
     await callback.message.answer(
         f"Сумма к оплате: <b>{order['price']}₽</b>\n\nНажми кнопку ниже. После оплаты заказ поставится в работу автоматически.",
@@ -600,7 +627,7 @@ async def pay_yookassa(callback: types.CallbackQuery):
     )
 
 
-@dp.callback_query(F.data.startswith(("pay_card_", "pay_sbp_")))
+@dp.callback_query(F.data.startswith(("pay_card_", "pay_sbp_", "pay_usdt_")))
 async def pay_manual(callback: types.CallbackQuery):
     await callback.answer()
     _, kind, oid = callback.data.split("_")
@@ -616,6 +643,14 @@ async def pay_manual(callback: types.CallbackQuery):
             f"Банк: <b>{BANK_NAME}</b>\n"
             f"Карта: <code>{CARD_NUMBER}</code>\n\n"
             "Переведи точную сумму и нажми кнопку ниже:"
+        )
+    elif kind == "usdt":
+        text = (
+            f"🪙 <b>Оплата USDT</b>\n\n"
+            f"Сумма: <b>{order['price']}₽</b>\n"
+            f"Сеть: <b>{CRYPTO_NETWORK}</b>\n"
+            f"Кошелёк: <code>{CRYPTO_WALLET}</code>\n\n"
+            "Отправь ровно эту сумму в USDT и нажми кнопку ниже."
         )
     else:
         text = (
@@ -674,6 +709,27 @@ async def admin_reject(callback: types.CallbackQuery):
     await safe_delete(callback.message)
 
 
+async def mystars_create(oid: str, order: dict):
+    """Создаёт заказ в MyStars. Возвращает (ответ_или_None, текст_ошибки_или_None)."""
+    if not client:
+        return None, "MYSTARS_API_KEY не задан"
+    common = dict(
+        recipient=order["login"],
+        payment_currency="ton",
+        callback_url=f"{WEBHOOK_HOST}/mystars_webhook",
+        idempotency_key=f"local-{oid}",
+    )
+    try:
+        if order["game"] == "stars":
+            res = await asyncio.to_thread(client.create_order, type="stars", quantity=order["stars"], **common)
+        else:
+            res = await asyncio.to_thread(client.create_order, type="premium", months=order["months"], **common)
+        return res, None
+    except Exception as e:
+        print(f"MYSTARS ORDER ERROR {oid}: {type(e).__name__}: {e}", flush=True)
+        return None, f"{type(e).__name__}: {e}"
+
+
 @dp.callback_query(F.data.startswith("admin_fulfil_"))
 async def admin_fulfil(callback: types.CallbackQuery):
     if callback.from_user.id != ADMIN_ID:
@@ -683,34 +739,33 @@ async def admin_fulfil(callback: types.CallbackQuery):
     oid = callback.data.removeprefix("admin_fulfil_")
     order = orders.get(oid)
     if not order or order["status"] != "paid":
-        await callback.message.answer("Заказ не найден или уже выполнен.")
+        await callback.message.answer("Заказ не найден или уже в работе.")
         return
 
-    if order["game"] == "stars":
-        if not client:
-            await callback.message.answer("❌ API-ключ MyStars не настроен.")
+    if order["game"] in ("stars", "tgprem"):
+        res, err = await mystars_create(oid, order)
+        if err:
+            await callback.message.answer(f"❌ MyStars не создал заказ {oid}: {err}")
             return
-        try:
-            mystars_order = await asyncio.to_thread(
-                client.create_order, type="stars", recipient=order["login"], quantity=order["stars"], payment_currency="ton"
-            )
-        except Exception as e:
-            print(f"MYSTARS ORDER ERROR {oid}: {type(e).__name__}: {e}", flush=True)
-            await callback.message.answer(f"❌ MyStars не создал заказ: {type(e).__name__}: {e}")
-            return
-        print(f"MYSTARS ORDER OK {oid}: {mystars_order}", flush=True)
-        order["mystars_order"] = str(mystars_order)
+        order["status"] = "fulfilling"
+        order["mystars_id"] = str(res.order_id)
         save_orders()
-        await callback.message.answer(f"MyStars заказ создан:\n{mystars_order}\n\nЕсли MyStars просит оплату, оплати его в @my_stars_tg_bot.")
-
-    if order["game"] == "tgprem":
-        await callback.message.answer(
-            f"💎 <b>Premium заказ {oid}</b>\n"
-            f"Аккаунт: <b>@{order['login']}</b>\n"
-            f"Тариф: {order['name']}\n\n"
-            "Оформи подписку вручную или через MyStars, когда он начнёт отдавать Premium.",
-            parse_mode="HTML",
-        )
+        pay = res.payment
+        if pay:
+            await callback.message.answer(
+                f"🧾 <b>MyStars заказ {oid}</b>\n"
+                f"Получатель: <b>{order['login']}</b>\n"
+                f"Оплати в MyStars: <b>{pay.amount_units} {pay.currency}</b>\n"
+                f"Адрес: <code>{pay.pay_to_address}</code>\n"
+                f"Комментарий (memo): <code>{pay.memo}</code>\n\n"
+                "Дальше всё автоматически: статус придёт вебхуком, клиент получит уведомление сам.",
+                parse_mode="HTML",
+            )
+        else:
+            await callback.message.answer(
+                f"MyStars заказ {res.order_id} создан (статус: {res.status}). Ждём вебхук."
+            )
+        return
 
     await callback.message.answer(
         f"Проверь выдачу заказа {oid} ({order['name']}, {order['login']}). Когда выдача готова, нажми:",
@@ -726,13 +781,187 @@ async def admin_done(callback: types.CallbackQuery):
     await callback.answer()
     oid = callback.data.removeprefix("admin_done_")
     order = orders.get(oid)
-    if not order or order["status"] != "paid":
+    if not order or order["status"] not in ("paid", "fulfilling"):
         await callback.message.answer("Заказ не найден или уже выполнен.")
         return
     order["status"] = "fulfilled"
     save_orders()
     await bot.send_message(order["user_id"], "🏁 <b>Заказ успешно выполнен!</b>\n\nСпасибо, что выбрали нас!", parse_mode="HTML")
     await safe_delete(callback.message)
+
+
+# ============================================================
+#  CRYPTOMUS — автоматический приём крипты
+# ============================================================
+
+CRYPTOMUS_API = "https://api.cryptomus.com"
+
+
+def _cryptomus_sign(raw: bytes) -> str:
+    return hashlib.md5(base64.b64encode(raw) + CRYPTOMUS_API_KEY.encode()).hexdigest()
+
+
+async def cryptomus_request(path: str, payload: dict):
+    """Подписанный POST в API Cryptomus."""
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
+    headers = {
+        "merchant": CRYPTOMUS_MERCHANT_ID,
+        "sign": _cryptomus_sign(raw),
+        "Content-Type": "application/json",
+    }
+    async with aiohttp.ClientSession() as s:
+        async with s.post(f"{CRYPTOMUS_API}{path}", data=raw, headers=headers,
+                          timeout=aiohttp.ClientTimeout(total=25)) as r:
+            return await r.json()
+
+
+@dp.callback_query(F.data.startswith("pay_cryptomus_"))
+async def pay_cryptomus(callback: types.CallbackQuery):
+    await callback.answer()
+    order = await get_user_order(callback, callback.data.removeprefix("pay_cryptomus_"))
+    if not order:
+        return
+    if not (CRYPTOMUS_MERCHANT_ID and CRYPTOMUS_API_KEY):
+        await callback.message.answer("❌ Приём крипты не настроен. Выбери другой способ.")
+        return
+
+    await callback.message.answer("⏳ Создаю счёт...")
+    try:
+        me = await bot.get_me()
+        data = await cryptomus_request("/v1/payment", {
+            "amount": f"{order['price']}",
+            "currency": "RUB",
+            "order_id": order["id"],
+            "url_return": f"https://t.me/{me.username}",
+            "url_success": f"https://t.me/{me.username}",
+            "url_callback": f"{WEBHOOK_HOST}/cryptomus_webhook",
+            "lifetime": 3600,
+            "is_payment_multiple": False,
+        })
+    except Exception as e:
+        print(f"CRYPTOMUS ERROR {order['id']}: {type(e).__name__}: {e}", flush=True)
+        await callback.message.answer("❌ Ошибка при создании счёта. Попробуй позже или выбери ручную оплату.")
+        return
+
+    url = (data.get("result") or {}).get("url")
+    if not url:
+        print(f"CRYPTOMUS BAD RESPONSE {order['id']}: {data}", flush=True)
+        await callback.message.answer("❌ Платёжка не создалась. Попробуй позже или выбери ручную оплату.")
+        return
+
+    await callback.message.answer(
+        f"Сумма к оплате: <b>{order['price']}₽</b>\n\n"
+        "Нажми кнопку ниже. После оплаты заказ встанет в работу автоматически.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🟣 Перейти к оплате", url=url)]
+        ]),
+        parse_mode="HTML",
+    )
+
+
+async def handle_cryptomus_webhook(request):
+    """Вебхук Cryptomus. Статус НЕ доверяем телу запроса — перепроверяем через API."""
+    try:
+        data = await request.json()
+        oid = str(data.get("order_id") or "")
+        if not oid:
+            return web.Response(text="OK")
+
+        info = await cryptomus_request("/v1/payment/info", {"order_id": oid})
+        result = info.get("result") or {}
+        status = str(result.get("status", ""))
+
+        print(f"CRYPTOMUS WEBHOOK {oid}: {status}", flush=True)
+
+        if status in ("paid", "paid_over"):
+            order = orders.get(oid)
+            if order and order["status"] == "new":
+                await mark_paid(oid, "криптой (Cryptomus)")
+    except Exception as e:
+        print(f"CRYPTOMUS WEBHOOK ERROR: {type(e).__name__}: {e}", flush=True)
+    return web.Response(text="OK")
+
+
+async def handle_mystars_webhook(request):
+    """Вебхук MyStars: проверяем подпись и двигаем заказ сами."""
+    raw = await request.read()
+    if not MYSTARS_WEBHOOK_SECRET or not verify_webhook_signature(
+        raw, request.headers.get("X-Faas-Signature"), MYSTARS_WEBHOOK_SECRET
+    ):
+        print("MYSTARS WEBHOOK: плохая подпись", flush=True)
+        return web.Response(status=403, text="bad signature")
+
+    try:
+        ev = json.loads(raw)
+        mid = str(ev.get("order_id", ""))
+        status = str(ev.get("status", ""))
+        oid = next((k for k, o in orders.items() if o.get("mystars_id") == mid), None)
+        if not oid:
+            return web.Response(text="OK")
+        order = orders[oid]
+        print(f"MYSTARS WEBHOOK {oid}: {status}", flush=True)
+
+        if status == "delivered" and order["status"] != "fulfilled":
+            order["status"] = "fulfilled"
+            order["mystars_status"] = status
+            save_orders()
+            await bot.send_message(
+                order["user_id"],
+                f"🏁 <b>Заказ {oid} выполнен!</b>\n\n"
+                f"{order['name']} зачислен на <b>{order['login']}</b>\n\n"
+                "Спасибо, что выбрали нас!",
+                parse_mode="HTML",
+            )
+            await bot.send_message(ADMIN_ID, f"✅ Заказ {oid} выдан автоматически (MyStars)")
+
+        elif status in ("failed", "reversed", "expired") and order["status"] != "failed":
+            reason = ev.get("failure_reason") or "не указана"
+            order["status"] = "failed"
+            order["mystars_status"] = status
+            save_orders()
+            await bot.send_message(
+                ADMIN_ID,
+                f"⚠️ Заказ {oid} не выполнен в MyStars: {status}\nПричина: {reason}",
+            )
+            await bot.send_message(
+                order["user_id"],
+                f"❌ <b>Заказ {oid} не выполнен</b>\n\nНапиши в поддержку @{SUPPORT_USERNAME}, разберёмся и вернём деньги, если нужно.",
+                parse_mode="HTML",
+            )
+        else:
+            order["mystars_status"] = status
+            save_orders()
+    except Exception as e:
+        print(f"MYSTARS WEBHOOK ERROR: {type(e).__name__}: {e}", flush=True)
+    return web.Response(text="OK")
+
+
+async def crypto_poller():
+    """Страховка: раз в минуту проверяет неоплаченные счета CryptoBot.
+    Если вебхук дошёл — заказ уже оплачен, и проверка ничего не делает."""
+    await asyncio.sleep(20)
+    while True:
+        try:
+            pending = [o for o in orders.values()
+                       if o.get("invoice_id") and o.get("status") == "new" and o.get("method") == "crypto"]
+            if pending and CRYPTOBOT_API_TOKEN:
+                ids = ",".join(str(o["invoice_id"]) for o in pending)
+                async with aiohttp.ClientSession() as s:
+                    async with s.get(
+                        f"{CRYPTO_API}/getInvoices",
+                        params={"invoice_ids": ids},
+                        headers={"Crypto-Pay-API-Token": CRYPTOBOT_API_TOKEN},
+                        timeout=aiohttp.ClientTimeout(total=20),
+                    ) as r:
+                        data = await r.json()
+                res = data.get("result") or {}
+                items = res.get("items", []) if isinstance(res, dict) else res
+                for inv in items:
+                    if inv.get("status") == "paid":
+                        await mark_paid(str(inv.get("payload", "")), "криптой (проверка)")
+        except Exception as e:
+            print(f"CRYPTO POLLER ERROR: {type(e).__name__}: {e}", flush=True)
+        await asyncio.sleep(60)
 
 
 async def handle_ping(request):
@@ -767,6 +996,7 @@ async def handle_crypto_webhook(request):
 async def on_startup(app: web.Application):
     await bot.delete_webhook(drop_pending_updates=False)
     await bot.set_webhook(WEBHOOK_URL)
+    app["crypto_poller"] = asyncio.create_task(crypto_poller())
 
 
 def main():
@@ -776,6 +1006,8 @@ def main():
     app.router.add_get("/ping", handle_ping)
     app.router.add_post("/yookassa_webhook", handle_yookassa_webhook)
     app.router.add_post("/crypto_webhook", handle_crypto_webhook)
+    app.router.add_post("/mystars_webhook", handle_mystars_webhook)
+    app.router.add_post("/cryptomus_webhook", handle_cryptomus_webhook)
     app.on_startup.append(on_startup)
     web.run_app(app, host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
 
