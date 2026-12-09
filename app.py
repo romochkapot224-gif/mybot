@@ -1,5 +1,4 @@
 import asyncio
-import base64
 import hashlib
 import hmac
 import json
@@ -15,34 +14,44 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardMarkup, KeyboardButton
 from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
 from mystars_faas import MyStarsClient, verify_webhook_signature
-from yookassa import Configuration, Payment
 
 TOKEN = os.environ["BOT_TOKEN"]
 ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))
 MYSTARS_API_KEY = os.environ.get("MYSTARS_API_KEY")
 CRYPTOBOT_API_TOKEN = os.environ.get("CRYPTOBOT_API_TOKEN")
 CRYPTO_API = "https://pay.crypt.bot/api"
-YOOKASSA_SHOP_ID = os.environ.get("YOOKASSA_SHOP_ID")
-YOOKASSA_SECRET_KEY = os.environ.get("YOOKASSA_SECRET_KEY")
 CARD_NUMBER = os.environ.get("CARD_NUMBER", "2204 3212 6487 2797")
 SBP_PHONE = os.environ.get("SBP_PHONE", "+79145475641")
 BANK_NAME = os.environ.get("BANK_NAME", "ОЗОН БАНК")
-CRYPTO_WALLET = os.environ.get("CRYPTO_WALLET", "АДРЕС_НЕ_ЗАДАН")
-CRYPTO_NETWORK = os.environ.get("CRYPTO_NETWORK", "USDT TRC-20")
-CRYPTOMUS_MERCHANT_ID = os.environ.get("CRYPTOMUS_MERCHANT_ID", "")
-CRYPTOMUS_API_KEY = os.environ.get("CRYPTOMUS_API_KEY", "")
 SUPPORT_USERNAME = os.environ.get("SUPPORT_USERNAME", "Fatty_Jerry")
 WEBHOOK_HOST = os.environ.get("WEBHOOK_URL", "https://mybot-w3ie.onrender.com")
 WEBHOOK_PATH = "/webhook"
 WEBHOOK_URL = f"{WEBHOOK_HOST}{WEBHOOK_PATH}"
 ORDERS_FILE = os.environ.get("ORDERS_FILE", "orders.json")
 MARKUP = 1.08
+
+# Курс закупки V-Bucks: рублей за 1$. Поменяй под свой — цены пересчитаются сами.
+USD_RUB = 85
+
+# Рабочие часы магазина (показываются клиенту)
+WORK_HOURS = "10:00-23:00 МСК"
+
+
+def rub(usd: float) -> int:
+    """Цена в рублях из долларовой цены Epic."""
+    return int(round(usd * USD_RUB))
+
+
+# Пакеты V-Bucks: (код, название, цена в долларах)
+FN_PACKS = [
+    ("400", "400 V-Bucks", 3.99),
+    ("1000", "1000 V-Bucks", 8.99),
+    ("2800", "2800 V-Bucks (+9%)", 22.99),
+    ("5000", "5000 V-Bucks (+22%)", 36.99),
+    ("13500", "13500 V-Bucks (+35%)", 89.99),
+]
 MYSTARS_WEBHOOK_SECRET = os.environ.get("MYSTARS_WEBHOOK_SECRET", "")
 STORE_NAME = os.environ.get("STORE_NAME", "GG Store")
-
-if YOOKASSA_SHOP_ID and YOOKASSA_SECRET_KEY:
-    Configuration.account_id = YOOKASSA_SHOP_ID
-    Configuration.secret_key = YOOKASSA_SECRET_KEY
 
 IMG_START = "https://i.postimg.cc/5tfxG0Hc/2fa672f70adfa4324dc62e2ae2bcda11-5a46cdcc-bfb8-48d9-aeb7-3a0445200be4.jpg"
 IMG_FAQ = "https://i.postimg.cc/YqmY2XdC/4b239577cddbb360dcedd6207f4c68b8-ec44a4f4-5483-4920-b3f7-32a558f3828e-(1).jpg"
@@ -52,22 +61,23 @@ IMG_STEAM = "https://i.postimg.cc/FzzCG5P9/9a558ccddb72eda578ab6150c2ed2110.png"
 IMG_STARS = "https://i.postimg.cc/h43KnSR8/bf0290f4408d86d43307f23fb2577c86.jpg"
 IMG_ROBLOX = "https://i.postimg.cc/0NfqBvCY/464853807c6f0421632c7ee19e2a9ec9afef7aa9.jpg"
 IMG_PUBG = "https://i.postimg.cc/nrsbrDf3/5060874429f424d0a89c5ccd2b116abf.jpg"
+IMG_FORTNITE = "https://i.postimg.cc/MKLMcvc9/113072c-LHm-KW2D8p-AHE2-XZGAFw-Prx9eap-Jl-Oirbr-Es-HEy7oveip52Ln-Gr-Ve-I1u-K3ZEn-Q-e-CGVqhnr-Td7e-Dw.jpg"
 
 # ★ Картинка-баннер для вкладки Telegram.
-# Сейчас стоит картинка звёзд. Замени ссылку на свою (загрузи на postimg и вставь URL).
+# Картинка-баннер раздела Telegram (замени ссылку на свою при необходимости).
 IMG_TELEGRAM = "https://i.postimg.cc/FzL0CfQJ/e3b73816fdd89fe8e0c7be72888ed719.png"
 
 # ★ Большой FAQ. Отправляется отдельным сообщением под картинкой —
 #   в подпись к фото больше 1024 символов Telegram не пустит.
 FAQ_TEXT = (
     "<b>1. Как сделать заказ?</b>\n"
-    "🛒 Каталог → выбираешь товар → присылаешь логин или @username → переводишь сумму → жмёшь «Проверить оплату». Дальше следим за заказом мы.\n\n"
+    "🛒 Каталог → выбираешь товар → присылаешь логин, ID или @username → выбираешь способ оплаты → переводишь сумму → жмёшь «Проверить оплату». Дальше заказ встаёт в очередь, а ты получаешь номер и статус.\n\n"
 
     "<b>2. Сколько ждать?</b>\n"
-    "Обычно 1–5 минут после подтверждения оплаты. Если товара нет на складе — предупредим заранее и предложим замену или возврат.\n\n"
+    "Заказы обрабатываются в порядке очереди. Обычно это от 15 минут до 1 часа в рабочее время. Работаем с 10:00 до 23:00 по МСК — заказы, оформленные позже, выдаём первыми с утра. Как только товар выдан, бот пришлёт сообщение. Срок вышел — напиши в поддержку, разберёмся.\n\n"
 
     "<b>3. Почему покупать именно у нас?</b>\n"
-    "Цены ниже официальных магазинов — работаем напрямую с поставщиками, без посредников. Ничего не нужно устанавливать, регистрировать и заводить второй аккаунт: прислал ник — получил товар.\n\n"
+    "Цены ниже официальных магазинов — работаем напрямую с поставщиками, без посредников. Ничего устанавливать и регистрировать не нужно: прислал ник — получил товар.\n\n"
 
     "<b>4. Какие гарантии, что не обманете?</b>\n"
     "Заказ не закрывается, пока ты сам не подтвердишь, что всё пришло. Не пришло — возвращаем полную стоимость или выдаём замену. У каждого заказа есть номер и статус, история хранится и не пропадает.\n\n"
@@ -76,16 +86,16 @@ FAQ_TEXT = (
     "Смотри отзывы и скриншоты выдачи в канале и чате — их оставляют реальные клиенты. Мы никогда не пишем первыми с просьбой «доплатить» и не кидаем ссылки на сторонние сайты.\n\n"
 
     "<b>6. Вы просите пароль от аккаунта?</b>\n"
-    "Нет и ещё раз нет. Для игр нужен только логин, ID или тег, для Telegram — @username. Пароль не запрашиваем никогда. Если кто-то просит его от имени {store} — это мошенник, жалуйся в поддержку.\n\n"
+    "Нет и ещё раз нет. Для игр нужен только логин, ID или тег, для Telegram — @username. Пароль не запрашиваем никогда. Если кто-то просит его от имени магазина — это мошенники.\n\n"
 
-    "<b>7. Не забанят ли мой аккаунт?</b>\n"
-    "Пополнение идёт через официальные каналы и подарочные механики. Никаких генераторов, взломов и «серых» схем — поэтому аккаунт остаётся чистым.\n\n"
+    "<b>7. Что можно купить?</b>\n"
+    "🔥 Brawl Stars · 🎮 Steam · 🟥 Roblox · 🔫 PUBG Mobile · 🎯 Fortnite V-Bucks · ✈️ Telegram Stars и Premium · 🎬 услуги AI Studio.\n\n"
 
     "<b>8. Оплатил, а товар не пришёл. Что делать?</b>\n"
     "Напиши в поддержку номер заказа. Проверим статус: либо довыдадим, либо вернём деньги. Без «подождите ещё неделю».\n\n"
 
     "<b>9. Какие способы оплаты?</b>\n"
-    "Перевод на карту, СБП и USDT. После перевода нажимаешь «Проверить оплату» — админ подтверждает и сразу запускает выдачу.\n\n"
+    "Карта, СБП и крипта (USDT через CryptoBot). После перевода жмёшь «Проверить оплату» — платёж проверяется, и заказ встаёт в очередь.\n\n"
 
     "<b>10. Можно вернуть деньги?</b>\n"
     "Да, если заказ ещё не выполнен. После зачисления товара на аккаунт вернуть его невозможно — предупреждаем об этом заранее.\n\n"
@@ -94,7 +104,10 @@ FAQ_TEXT = (
     "Проверяй внимательно до оплаты. Если заказ ещё не выдан — пиши в поддержку сразу, успеем поменять получателя.\n\n"
 
     "<b>12. Заказы идут в выходные?</b>\n"
-    "Да, и в субботу, и в воскресенье. Единственное — в новогоднюю ночь выдача может занять чуть больше времени.\n\n"
+    "Да, и в субботу, и в воскресенье — по тем же рабочим часам, 10:00–23:00 МСК.\n\n"
+
+    "<b>13. V-Bucks для Fortnite — как выдаёте?</b>\n"
+    "Кодом подарочной карты Epic. Важно: регион аккаунта должен совпадать с регионом карты, иначе код не активируется. Если сомневаешься — напиши в поддержку до оплаты, подскажем.\n\n"
 
     "Не нашёл ответ? Жми 🆘 <b>Поддержка</b> — разберёмся."
 )
@@ -150,6 +163,15 @@ CATALOG = {
             ("1800", "💵 1800 UC - 2290₽", "1800 UC", 2290),
             ("3850", "💵 3850 UC - 4490₽", "3850 UC", 4490),
             ("8100", "💵 8100 UC - 8990₽", "8100 UC", 8990),
+        ],
+    },
+    # Fortnite V-Bucks. Выдача РУЧНАЯ: коды подарочных карт Epic, регион обязателен.
+    "fortnite": {
+        "title": "Fortnite", "img": IMG_FORTNITE,
+        "caption": "🎯 <b>Fortnite · V-Bucks</b>\n\nВыбери пакет:",
+        "items": [
+            (code, f"💠 {name} — {int(rub(usd) * MARKUP)}₽", name, rub(usd))
+            for code, name, usd in FN_PACKS
         ],
     },
     "stars": {
@@ -213,6 +235,7 @@ def catalog_keyboard():
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="🔥 Brawl Stars", callback_data="brawl"), InlineKeyboardButton(text="🎮 Steam", callback_data="steam")],
         [InlineKeyboardButton(text="🟥 Roblox", callback_data="roblox"), InlineKeyboardButton(text="🔫 PUBG", callback_data="pubg")],
+        [InlineKeyboardButton(text="🎯 Fortnite", callback_data="fortnite")],
         [InlineKeyboardButton(text="✈️ Telegram", callback_data="telegram")],
         [InlineKeyboardButton(text="🎬 AI Studio (Нейросети)", callback_data="ai_studio")],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data="back_to_main")],
@@ -280,7 +303,7 @@ async def mark_paid(oid, method):
     order["status"] = "paid"
     order["paid_via"] = method
     save_orders()
-    await bot.send_message(order["user_id"], "✅ <b>Оплата получена!</b>\n\nМы приступаем к выполнению вашего заказа. Ожидайте.", parse_mode="HTML")
+    await bot.send_message(order["user_id"], f"✅ <b>Оплата получена!</b>\n\nЗаказ встал в очередь. Обычно выдаём за 15–60 минут в рабочее время ({WORK_HOURS}). Если заказ пришёл позже — выдам первым делом с утра и пришлю сообщение сюда.", parse_mode="HTML")
     await bot.send_message(
         ADMIN_ID,
         f"💰 <b>Оплачен заказ {oid}</b> ({method})\nТовар: {order['name']}\nЛогин/ID: {order['login']}\nСумма: {order['price']}₽",
@@ -327,11 +350,11 @@ async def start(message: types.Message):
     welcome_text = (
         f"👋 <b>Добро пожаловать в {STORE_NAME}!</b>\n\n"
         "Пополняем игры и Telegram без нервов: выбрал → оплатил → получил.\n\n"
-        "🎮 Steam · 🔥 Brawl Stars · 🟥 Roblox · 🔫 PUBG\n"
+        "🎮 Steam · 🔥 Brawl Stars · 🟥 Roblox · 🔫 PUBG · 🎯 Fortnite\n"
         "✈️ Telegram Stars и 💎 Premium\n"
         "🎬 AI Studio — нейросети на заказ\n\n"
-        "⚡ Выдача в среднем 1–5 минут\n"
-        "💳 Оплата: карта, СБП, USDT\n"
+        "⚡ Заказы идут в порядке очереди, обычно 15–60 минут\n"
+        "💳 Оплата: карта, СБП, крипта\n"
         "🛡 Без паролей и без риска для аккаунта\n\n"
         "Выбирай, что нужно 👇"
     )
@@ -344,7 +367,7 @@ async def about_us(message: types.Message):
         f"ℹ️ <b>О {STORE_NAME}</b>\n\n"
         f"Добро пожаловать в {STORE_NAME}! Мы — команда энтузиастов, которая делает пополнение игровых аккаунтов максимально быстрым, удобным и безопасным.\n\n"
         "Почему выбирают нас?\n"
-        "⚡ <b>Скорость:</b> Мы обрабатываем заказы в течение 1–5 минут.\n"
+        "⚡ <b>Скорость:</b> Обрабатываем заказы в порядке очереди — обычно 15–60 минут в рабочее время.\n"
         "🛡 <b>Безопасность:</b> Работаем только через проверенные каналы, чтобы твой аккаунт не попал под бан.\n"
         "💎 <b>Выгодные цены:</b> Наши цены ниже официальных магазинов.\n"
         "🤝 <b>Поддержка:</b> Всегда на связи и готовы помочь с любым вопросом.\n\n"
@@ -473,6 +496,9 @@ async def item_chosen(callback: types.CallbackQuery, state: FSMContext):
 
     if game in ("stars", "tgprem"):
         prompt = "Введи юзернейм Telegram (без @):"
+    elif game == "fortnite":
+        prompt = ("Введи e-mail или ник аккаунта Epic Games, куда зачислить V-Bucks.\n"
+                  "⚠️ Регион аккаунта должен совпадать с регионом карты, иначе код не активируется.")
     else:
         prompt = "Введи свой логин/ID:"
     await callback.message.answer(f"Ты выбрал {display_name}.\nК оплате: {final_price}₽.\n\n{prompt}")
@@ -562,14 +588,9 @@ async def process_id(message: types.Message, state: FSMContext):
 
     buttons = []
     if CRYPTOBOT_API_TOKEN:
-        buttons.append([InlineKeyboardButton(text="💎 Оплатить криптой (USDT)", callback_data=f"pay_crypto_{oid}")])
-    if CRYPTOMUS_MERCHANT_ID and CRYPTOMUS_API_KEY:
-        buttons.append([InlineKeyboardButton(text="🟣 Оплатить криптой (Авто)", callback_data=f"pay_cryptomus_{oid}")])
-    if YOOKASSA_SHOP_ID and YOOKASSA_SECRET_KEY:
-        buttons.append([InlineKeyboardButton(text="💳 Оплатить картой (Авто)", callback_data=f"pay_yookassa_{oid}")])
+        buttons.append([InlineKeyboardButton(text="🪙 Оплатить криптой (CryptoBot)", callback_data=f"pay_crypto_{oid}")])
     buttons.append([InlineKeyboardButton(text="💳 Перевод на карту (Вручную)", callback_data=f"pay_card_{oid}")])
     buttons.append([InlineKeyboardButton(text="🏦 СБП (Вручную)", callback_data=f"pay_sbp_{oid}")])
-    buttons.append([InlineKeyboardButton(text="🪙 USDT на кошелёк (Вручную)", callback_data=f"pay_usdt_{oid}")])
 
     await message.answer(
         f"Отлично! Логин/ID: {login}\nСумма к оплате: {data['price']}₽.\n\nВыбери способ оплаты:",
@@ -593,41 +614,13 @@ async def pay_crypto(callback: types.CallbackQuery):
     save_orders()
     keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="💸 Оплатить криптой", url=invoice["bot_invoice_url"])]])
     await callback.message.answer(
-        f"Сумма к оплате: <b>{order['price']}₽</b>\n\nНажми кнопку ниже. После оплаты заказ поставится в работу автоматически.",
+        f"Сумма к оплате: <b>{order['price']}₽</b>\n\nНажми кнопку ниже. После оплаты заказ встанет в очередь автоматически — я пришлю подтверждение сюда.",
         reply_markup=keyboard,
         parse_mode="HTML",
     )
 
 
-@dp.callback_query(F.data.startswith("pay_yookassa_"))
-async def pay_yookassa(callback: types.CallbackQuery):
-    await callback.answer()
-    order = await get_user_order(callback, callback.data.removeprefix("pay_yookassa_"))
-    if not order:
-        return
-    await callback.message.answer("⏳ Создаю ссылку на оплату...")
-    try:
-        me = await bot.get_me()
-        payment = await asyncio.to_thread(Payment.create, {
-            "amount": {"value": f"{order['price']}.00", "currency": "RUB"},
-            "confirmation": {"type": "redirect", "return_url": f"https://t.me/{me.username}"},
-            "capture": True,
-            "description": f"Заказ {order['id']}: {order['name']} для {order['login']}",
-            "metadata": {"order_id": order["id"]},
-        }, str(uuid.uuid4()))
-    except Exception as e:
-        print(f"YOOKASSA ERROR {order['id']}: {type(e).__name__}: {e}", flush=True)
-        await callback.message.answer("❌ Ошибка при создании платежа. Выбери ручной способ.")
-        return
-    keyboard = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="💸 Перейти к оплате", url=payment.confirmation.confirmation_url)]])
-    await callback.message.answer(
-        f"Сумма к оплате: <b>{order['price']}₽</b>\n\nНажми кнопку ниже, чтобы оплатить заказ:",
-        reply_markup=keyboard,
-        parse_mode="HTML",
-    )
-
-
-@dp.callback_query(F.data.startswith(("pay_card_", "pay_sbp_", "pay_usdt_")))
+@dp.callback_query(F.data.startswith(("pay_card_", "pay_sbp_")))
 async def pay_manual(callback: types.CallbackQuery):
     await callback.answer()
     _, kind, oid = callback.data.split("_")
@@ -643,14 +636,6 @@ async def pay_manual(callback: types.CallbackQuery):
             f"Банк: <b>{BANK_NAME}</b>\n"
             f"Карта: <code>{CARD_NUMBER}</code>\n\n"
             "Переведи точную сумму и нажми кнопку ниже:"
-        )
-    elif kind == "usdt":
-        text = (
-            f"🪙 <b>Оплата USDT</b>\n\n"
-            f"Сумма: <b>{order['price']}₽</b>\n"
-            f"Сеть: <b>{CRYPTO_NETWORK}</b>\n"
-            f"Кошелёк: <code>{CRYPTO_WALLET}</code>\n\n"
-            "Отправь ровно эту сумму в USDT и нажми кнопку ниже."
         )
     else:
         text = (
@@ -671,7 +656,7 @@ async def check_payment(callback: types.CallbackQuery):
     if not order:
         return
     await safe_delete(callback.message)
-    await callback.message.answer("⏳ Запрос отправлен администратору. Ожидайте подтверждения...")
+    await callback.message.answer(f"⏳ Запрос отправлен. Проверю платёж и подтвержу — обычно до 15 минут в рабочее время ({WORK_HOURS}).")
     admin_keyboard = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="✅ Подтвердить оплату", callback_data=f"admin_confirm_{oid}")],
         [InlineKeyboardButton(text="❌ Отклонить", callback_data=f"admin_reject_{oid}")],
@@ -790,98 +775,6 @@ async def admin_done(callback: types.CallbackQuery):
     await safe_delete(callback.message)
 
 
-# ============================================================
-#  CRYPTOMUS — автоматический приём крипты
-# ============================================================
-
-CRYPTOMUS_API = "https://api.cryptomus.com"
-
-
-def _cryptomus_sign(raw: bytes) -> str:
-    return hashlib.md5(base64.b64encode(raw) + CRYPTOMUS_API_KEY.encode()).hexdigest()
-
-
-async def cryptomus_request(path: str, payload: dict):
-    """Подписанный POST в API Cryptomus."""
-    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
-    headers = {
-        "merchant": CRYPTOMUS_MERCHANT_ID,
-        "sign": _cryptomus_sign(raw),
-        "Content-Type": "application/json",
-    }
-    async with aiohttp.ClientSession() as s:
-        async with s.post(f"{CRYPTOMUS_API}{path}", data=raw, headers=headers,
-                          timeout=aiohttp.ClientTimeout(total=25)) as r:
-            return await r.json()
-
-
-@dp.callback_query(F.data.startswith("pay_cryptomus_"))
-async def pay_cryptomus(callback: types.CallbackQuery):
-    await callback.answer()
-    order = await get_user_order(callback, callback.data.removeprefix("pay_cryptomus_"))
-    if not order:
-        return
-    if not (CRYPTOMUS_MERCHANT_ID and CRYPTOMUS_API_KEY):
-        await callback.message.answer("❌ Приём крипты не настроен. Выбери другой способ.")
-        return
-
-    await callback.message.answer("⏳ Создаю счёт...")
-    try:
-        me = await bot.get_me()
-        data = await cryptomus_request("/v1/payment", {
-            "amount": f"{order['price']}",
-            "currency": "RUB",
-            "order_id": order["id"],
-            "url_return": f"https://t.me/{me.username}",
-            "url_success": f"https://t.me/{me.username}",
-            "url_callback": f"{WEBHOOK_HOST}/cryptomus_webhook",
-            "lifetime": 3600,
-            "is_payment_multiple": False,
-        })
-    except Exception as e:
-        print(f"CRYPTOMUS ERROR {order['id']}: {type(e).__name__}: {e}", flush=True)
-        await callback.message.answer("❌ Ошибка при создании счёта. Попробуй позже или выбери ручную оплату.")
-        return
-
-    url = (data.get("result") or {}).get("url")
-    if not url:
-        print(f"CRYPTOMUS BAD RESPONSE {order['id']}: {data}", flush=True)
-        await callback.message.answer("❌ Платёжка не создалась. Попробуй позже или выбери ручную оплату.")
-        return
-
-    await callback.message.answer(
-        f"Сумма к оплате: <b>{order['price']}₽</b>\n\n"
-        "Нажми кнопку ниже. После оплаты заказ встанет в работу автоматически.",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🟣 Перейти к оплате", url=url)]
-        ]),
-        parse_mode="HTML",
-    )
-
-
-async def handle_cryptomus_webhook(request):
-    """Вебхук Cryptomus. Статус НЕ доверяем телу запроса — перепроверяем через API."""
-    try:
-        data = await request.json()
-        oid = str(data.get("order_id") or "")
-        if not oid:
-            return web.Response(text="OK")
-
-        info = await cryptomus_request("/v1/payment/info", {"order_id": oid})
-        result = info.get("result") or {}
-        status = str(result.get("status", ""))
-
-        print(f"CRYPTOMUS WEBHOOK {oid}: {status}", flush=True)
-
-        if status in ("paid", "paid_over"):
-            order = orders.get(oid)
-            if order and order["status"] == "new":
-                await mark_paid(oid, "криптой (Cryptomus)")
-    except Exception as e:
-        print(f"CRYPTOMUS WEBHOOK ERROR: {type(e).__name__}: {e}", flush=True)
-    return web.Response(text="OK")
-
-
 async def handle_mystars_webhook(request):
     """Вебхук MyStars: проверяем подпись и двигаем заказ сами."""
     raw = await request.read()
@@ -968,18 +861,6 @@ async def handle_ping(request):
     return web.Response(text="OK")
 
 
-async def handle_yookassa_webhook(request):
-    try:
-        data = await request.json()
-        if data.get("event") == "payment.succeeded":
-            payment = await asyncio.to_thread(Payment.find_one, data["object"]["id"])
-            if payment.status == "succeeded":
-                await mark_paid(payment.metadata.get("order_id"), "онлайн")
-    except Exception as e:
-        print(f"YOOKASSA WEBHOOK ERROR: {type(e).__name__}: {e}", flush=True)
-    return web.Response(text="OK")
-
-
 async def handle_crypto_webhook(request):
     raw = await request.read()
     if not crypto_signature_ok(raw, request.headers.get("crypto-pay-api-signature")):
@@ -1004,10 +885,8 @@ def main():
     SimpleRequestHandler(dispatcher=dp, bot=bot).register(app, path=WEBHOOK_PATH)
     setup_application(app, dp, bot=bot)
     app.router.add_get("/ping", handle_ping)
-    app.router.add_post("/yookassa_webhook", handle_yookassa_webhook)
     app.router.add_post("/crypto_webhook", handle_crypto_webhook)
     app.router.add_post("/mystars_webhook", handle_mystars_webhook)
-    app.router.add_post("/cryptomus_webhook", handle_cryptomus_webhook)
     app.on_startup.append(on_startup)
     web.run_app(app, host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
 
