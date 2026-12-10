@@ -137,6 +137,9 @@ MYSTARS_WEBHOOK_SECRET = os.environ.get("MYSTARS_WEBHOOK_SECRET", "")
 STORE_NAME = os.environ.get("STORE_NAME", "GG Store")
 # Базовое имя бота — к нему добавляется 🟢/🔴 по расписанию
 BOT_BASE_NAME = os.environ.get("BOT_BASE_NAME", STORE_NAME)
+# Закупочная цена Premium на 1 месяц (MyStars его не выдаёт — оформляем вручную).
+# Меняется через переменную окружения PREMIUM_1M_PRICE, код трогать не надо.
+PREMIUM_1M_PRICE = int(os.environ.get("PREMIUM_1M_PRICE", "249"))
 
 IMG_START = "https://i.postimg.cc/5tfxG0Hc/2fa672f70adfa4324dc62e2ae2bcda11-5a46cdcc-bfb8-48d9-aeb7-3a0445200be4.jpg"
 IMG_FAQ = "https://i.postimg.cc/YqmY2XdC/4b239577cddbb360dcedd6207f4c68b8-ec44a4f4-5483-4920-b3f7-32a558f3828e-(1).jpg"
@@ -274,6 +277,7 @@ CATALOG = {
         "title": "Telegram Premium", "img": IMG_TELEGRAM,
         "caption": "💎 <b>Telegram Premium</b>",
         "items": [
+            ("1m", "💎 1 месяц", "Premium на 1 месяц", PREMIUM_1M_PRICE),
             ("3m", "💎 3 месяца", "Premium на 3 месяца", 549),
             ("12m", "💎 12 месяцев", "Premium на 12 месяцев", 1899),
         ],
@@ -590,6 +594,18 @@ class BuyStates(StatesGroup):
     waiting_for_amount = State()
 
 
+# MyStars выдаёт Premium только на 3, 6 или 12 месяцев.
+# Всё остальное оформляется вручную — заказ создаётся, но в поставщик не уходит.
+def needs_manual_premium(order: dict) -> bool:
+    return order.get("game") == "tgprem" and order.get("months") not in (3, 6, 12)
+
+
+def valid_username(login: str) -> bool:
+    """Простая проверка юзернейма Telegram: 5–32 символа, буквы/цифры/подчёркивания."""
+    import re
+    return bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{4,31}", login))
+
+
 def load_orders():
     try:
         with open(ORDERS_FILE, encoding="utf-8") as f:
@@ -834,6 +850,8 @@ async def premium_menu(callback: types.CallbackQuery):
     ]
     for _key, label, _name, base in CATALOG["tgprem"]["items"]:
         lines.append(f"• {label} — <b>{int(base * MARKUP)}₽</b>")
+    lines.append("\n<i>На 3 и 12 месяцев оформляем автоматически, на 1 месяц — "
+                 "вручную, обычно в течение часа.</i>")
     text = "\n".join(lines)
     # ВАЖНО: тут БЕЗ картинки — обычный текст
     await callback.message.answer(text, reply_markup=tg_premium_keyboard(), parse_mode="HTML")
@@ -961,20 +979,31 @@ async def process_id(message: types.Message, state: FSMContext):
         await safe_delete(msg)
 
     if game == "tgprem":
-        if not client:
+        if not client and data.get("months") in (3, 6, 12):
             await message.answer("❌ Ошибка: API-ключ MyStars не настроен.")
             return
-        msg = await message.answer("⏳ Проверяю аккаунт...")
-        try:
-            check = await asyncio.to_thread(client.check_recipient, login, type="premium", months=data.get("months"))
-        except Exception as e:
-            print(f"MYSTARS PREMIUM CHECK ERROR {login}: {type(e).__name__}: {e}", flush=True)
-            await msg.edit_text("❌ Ошибка проверки аккаунта. Попробуй позже.")
-            return
-        if not check.eligible:
-            await msg.edit_text(f"❌ {check.telegram_message}\nПроверь написание юзернейма.")
-            return
-        await safe_delete(msg)
+        if data.get("months") not in (3, 6, 12):
+            # 1 месяц MyStars не выдаёт — проверяем юзернейм сами, без запроса к ним.
+            if not valid_username(login):
+                await message.answer(
+                    "❌ Юзернейм выглядит неправильно.\n"
+                    "Нужно 5–32 символа: латинские буквы, цифры и подчёркивание, "
+                    "начинается с буквы. Пример: <code>ivan_petrov</code>",
+                    parse_mode="HTML",
+                )
+                return
+        else:
+            msg = await message.answer("⏳ Проверяю аккаунт...")
+            try:
+                check = await asyncio.to_thread(client.check_recipient, login, type="premium", months=data.get("months"))
+            except Exception as e:
+                print(f"MYSTARS PREMIUM CHECK ERROR {login}: {type(e).__name__}: {e}", flush=True)
+                await msg.edit_text("❌ Ошибка проверки аккаунта. Попробуй позже.")
+                return
+            if not check.eligible:
+                await msg.edit_text(f"❌ {check.telegram_message}\nПроверь написание юзернейма.")
+                return
+            await safe_delete(msg)
 
     oid = uuid.uuid4().hex[:12]
     orders[oid] = {
@@ -1105,6 +1134,8 @@ async def mystars_create(oid: str, order: dict):
     """Создаёт заказ в MyStars. Возвращает (ответ_или_None, текст_ошибки_или_None)."""
     if not client:
         return None, "MYSTARS_API_KEY не задан"
+    if needs_manual_premium(order):
+        return None, "MyStars выдаёт Premium только на 3, 6 или 12 месяцев"
     common = dict(
         recipient=order["login"],
         payment_currency="ton",
@@ -1132,6 +1163,24 @@ async def admin_fulfil(callback: types.CallbackQuery):
     order = orders.get(oid)
     if not order or order["status"] != "paid":
         await callback.message.answer("Заказ не найден или уже в работе.")
+        return
+
+    if needs_manual_premium(order):
+        order["status"] = "fulfilling"
+        save_orders()
+        await callback.message.answer(
+            f"💎 <b>Premium на 1 месяц — вручную</b>\n\n"
+            f"Заказ: <code>{oid}</code>\n"
+            f"Получатель: <b>@{order['login']}</b>\n"
+            f"Клиент заплатил: {order['price']}₽\n\n"
+            "MyStars выдаёт Premium только на 3, 6 и 12 месяцев, "
+            "поэтому месяц оформляем сами — через Fragment или другого поставщика.\n\n"
+            "Когда подписка активирована — нажми кнопку ниже.",
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="✅ Выдано, сообщить клиенту", callback_data=f"admin_done_{oid}")
+            ]]),
+        )
         return
 
     if order["game"] in ("stars", "tgprem"):
