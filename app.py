@@ -4,6 +4,7 @@ import hmac
 import json
 import os
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import aiohttp
 from aiohttp import web
@@ -11,7 +12,10 @@ from aiogram import Bot, Dispatcher, F, types
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardMarkup, KeyboardButton
+from aiogram.types import (
+    InlineKeyboardMarkup, InlineKeyboardButton, ReplyKeyboardMarkup,
+    KeyboardButton, WebAppInfo,
+)
 from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
 from mystars_faas import MyStarsClient, verify_webhook_signature
 
@@ -34,7 +38,24 @@ MARKUP = 1.08
 USD_RUB = 85
 
 # Рабочие часы магазина (показываются клиенту)
-WORK_HOURS = "10:00-23:00 по хабаровскому времени (UTC+10)"
+WORK_HOURS = "10:00–23:00 по хабаровскому времени (UTC+10)"
+KHV_TZ = timezone(timedelta(hours=10))
+WORK_START, WORK_END = 10, 23
+
+
+def is_working_now() -> bool:
+    """Открыт ли магазин прямо сейчас (по хабаровскому времени)."""
+    return WORK_START <= datetime.now(KHV_TZ).hour < WORK_END
+
+
+def hours_note() -> str:
+    """Строка про график: днём одна, ночью другая."""
+    if is_working_now():
+        return f"🕐 Работаем: {WORK_HOURS}"
+    return (
+        f"🌙 Сейчас нерабочее время. Работаем: {WORK_HOURS} — "
+        "заказ выдадим первым делом с утра."
+    )
 
 
 def rub(usd: float) -> int:
@@ -74,7 +95,7 @@ FAQ_TEXT = (
     "🛒 Каталог → выбираешь товар → присылаешь логин, ID или @username → выбираешь способ оплаты → переводишь сумму → жмёшь «Проверить оплату». Дальше заказ встаёт в очередь, а ты получаешь номер и статус.\n\n"
 
     "<b>2. Сколько ждать?</b>\n"
-    "Заказы обрабатываются в порядке очереди. Обычно это от 15 минут до 1 часа в рабочее время. Работаем с 10:00 до 23:00 по МСК — заказы, оформленные позже, выдаём первыми с утра. Как только товар выдан, бот пришлёт сообщение. Срок вышел — напиши в поддержку, разберёмся.\n\n"
+    "Заказы обрабатываются в порядке очереди. Обычно это от 15 минут до 1 часа в рабочее время. Работаем с 10:00 до 23:00 по хабаровскому времени (UTC+10) — заказы, оформленные позже, выдаём первыми с утра. Как только товар выдан, бот пришлёт сообщение. Срок вышел — напиши в поддержку, разберёмся.\n\n"
 
     "<b>3. Почему покупать именно у нас?</b>\n"
     "Цены ниже официальных магазинов — работаем напрямую с поставщиками, без посредников. Ничего устанавливать и регистрировать не нужно: прислал ник — получил товар.\n\n"
@@ -104,7 +125,7 @@ FAQ_TEXT = (
     "Проверяй внимательно до оплаты. Если заказ ещё не выдан — пиши в поддержку сразу, успеем поменять получателя.\n\n"
 
     "<b>12. Заказы идут в выходные?</b>\n"
-    "Да, и в субботу, и в воскресенье — по тем же рабочим часам, 10:00–23:00 по Хабаровскому времени (UTC+10) .\n\n"
+    "Да, и в субботу, и в воскресенье — по тем же рабочим часам, 10:00–23:00 по хабаровскому времени.\n\n"
 
     "<b>13. V-Bucks для Fortnite — как выдаёте?</b>\n"
     "Кодом подарочной карты Epic. Важно: регион аккаунта должен совпадать с регионом карты, иначе код не активируется. Если сомневаешься — напиши в поддержку до оплаты, подскажем.\n\n"
@@ -195,6 +216,306 @@ CATALOG = {
     },
 }
 
+
+# ============================================================
+#  📖 FAQ КАК ОТДЕЛЬНАЯ СТРАНИЦА (Telegram Mini App)
+#  Открывается внутри Telegram в отдельном окне —
+#  чат не засоряется длинным текстом.
+# ============================================================
+
+FAQ_URL = f"{WEBHOOK_HOST}/faq"
+
+FAQ_PAGE = r"""<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>GG Store — FAQ</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+    background:#0e1117;color:#e6e9ef;line-height:1.62;
+    padding:0 0 44px;font-size:15px;
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:640px;margin:0 auto;padding:0 16px}
+  .hero{position:relative;overflow:hidden;border-radius:0 0 28px 28px;margin-bottom:22px}
+  .hero img{width:100%;height:190px;object-fit:cover;display:block;opacity:.85}
+  .hero-grad{position:absolute;inset:0;background:linear-gradient(180deg,rgba(14,17,23,.15) 0%,rgba(14,17,23,.75) 55%,#0e1117 100%)}
+  .hero-text{position:absolute;left:20px;right:20px;bottom:18px}
+  .hero-text h1{font-size:23px;font-weight:800;letter-spacing:-.4px;line-height:1.25}
+  .hero-text p{font-size:13px;color:#a9b3c2;margin-top:5px}
+  .badge{display:inline-block;background:linear-gradient(135deg,#6d5efc,#3b82f6);color:#fff;
+    font-size:11px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;
+    padding:4px 11px;border-radius:100px;margin-bottom:9px}
+
+  .card{background:#161a23;border:1px solid #222836;border-radius:18px;padding:17px 18px;margin-bottom:12px}
+  .card h2{font-size:16px;font-weight:700;margin-bottom:11px;display:flex;align-items:center;gap:9px}
+  .card h2 .ico{font-size:19px}
+  .card p{color:#c3cbd8;margin-bottom:9px}
+  .card p:last-child{margin-bottom:0}
+  .muted{color:#8b95a5;font-size:13.5px}
+
+  .steps{list-style:none;counter-reset:s}
+  .steps li{counter-increment:s;position:relative;padding-left:38px;margin-bottom:13px;color:#c3cbd8}
+  .steps li:last-child{margin-bottom:0}
+  .steps li::before{content:counter(s);position:absolute;left:0;top:1px;
+    width:25px;height:25px;border-radius:50%;background:#232a3a;color:#8fa3ff;
+    font-size:12.5px;font-weight:700;display:flex;align-items:center;justify-content:center}
+  .steps b{color:#fff;font-weight:600}
+
+  table{width:100%;border-collapse:collapse;font-size:13.5px;margin-top:4px}
+  th,td{text-align:left;padding:9px 8px;border-bottom:1px solid #222836;vertical-align:top}
+  th{color:#8b95a5;font-weight:600;font-size:11.5px;text-transform:uppercase;letter-spacing:.5px}
+  td{color:#c3cbd8}
+  tr:last-child td{border-bottom:none}
+  td b{color:#fff}
+
+  code{background:#232a3a;color:#9db4ff;padding:2px 7px;border-radius:6px;
+    font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;word-break:break-all}
+
+  .warn{background:rgba(255,176,32,.09);border:1px solid rgba(255,176,32,.28);
+    border-radius:14px;padding:13px 15px;margin-bottom:12px}
+  .warn b{color:#ffc75e}
+  .warn p{color:#dcc9a4;font-size:13.5px}
+
+  .ok{background:rgba(52,199,123,.09);border:1px solid rgba(52,199,123,.26);
+    border-radius:14px;padding:13px 15px;margin-bottom:12px}
+  .ok p{color:#a8dcc0;font-size:13.5px}
+  .ok b{color:#5ee79b}
+
+  details{background:#161a23;border:1px solid #222836;border-radius:16px;
+    padding:0;margin-bottom:10px;overflow:hidden}
+  summary{padding:15px 18px;font-weight:650;font-size:14.5px;cursor:pointer;
+    list-style:none;display:flex;justify-content:space-between;align-items:center;gap:12px}
+  summary::-webkit-details-marker{display:none}
+  summary::after{content:"＋";color:#6d7c96;font-weight:400;font-size:17px;flex-shrink:0}
+  details[open] summary::after{content:"−"}
+  details[open] summary{border-bottom:1px solid #222836}
+  .d-body{padding:14px 18px 16px;color:#c3cbd8;font-size:14px}
+  .d-body p{margin-bottom:9px}
+  .d-body p:last-child{margin-bottom:0}
+
+  .support{text-align:center;background:linear-gradient(135deg,#1a1f2e,#1d1630);
+    border:1px solid #2b3348;border-radius:20px;padding:22px 18px;margin-top:20px}
+  .support h3{font-size:16px;margin-bottom:7px}
+  .support p{color:#9aa4b2;font-size:13.5px;margin-bottom:15px}
+  .btn{display:block;background:linear-gradient(135deg,#6d5efc,#3b82f6);color:#fff;
+    text-decoration:none;font-weight:700;font-size:14.5px;padding:14px;border-radius:14px;
+    transition:transform .12s}
+  .btn:active{transform:scale(.97)}
+  .foot{text-align:center;color:#5d6879;font-size:12px;margin-top:22px;line-height:1.7}
+  .close{display:block;width:100%;margin-top:12px;background:#1d2330;color:#9aa4b2;
+    border:none;font-size:14px;font-weight:600;padding:13px;border-radius:14px;cursor:pointer}
+  .close:active{background:#252c3c}
+</style>
+</head>
+<body>
+
+<div class="hero">
+  <img src="{img_faq}" alt="">
+  <div class="hero-grad"></div>
+  <div class="hero-text">
+    <span class="badge">{store}</span>
+    <h1>Частые вопросы</h1>
+    <p>Заказы, оплата, выдача — всё в одном месте</p>
+  </div>
+</div>
+
+<div class="wrap">
+
+  <div class="ok">
+    <p><b>График работы:</b> {hours}. Заказы, поступившие ночью, выдаём первыми делом с утра.</p>
+  </div>
+
+  <div class="card">
+    <h2><span class="ico">🛒</span> Как сделать заказ</h2>
+    <ol class="steps">
+      <li><b>Открой каталог.</b> Нажми «🛒 Каталог» внизу и выбери игру или сервис.</li>
+      <li><b>Выбери товар.</b> Пакеты отличаются количеством валюты, цена указана сразу.</li>
+      <li><b>Пришли данные.</b> Бот попросит ID, тег игрока или @username — то, куда зачислять.</li>
+      <li><b>Оплати.</b> Выбери карту, СБП или крипту и переведи сумму.</li>
+      <li><b>Получи товар.</b> Как только оплата подтверждена, бот пришлёт сообщение сюда же в чат.</li>
+    </ol>
+  </div>
+
+  <div class="card">
+    <h2><span class="ico">💳</span> Способы оплаты</h2>
+    <table>
+      <tr><th>Способ</th><th>Как проходит</th></tr>
+      <tr><td><b>Карта</b></td><td>Перевод на карту. После отправки нажми «Проверить оплату» — подтвердим вручную.</td></tr>
+      <tr><td><b>СБП</b></td><td>Перевод по номеру телефона. Дальше так же — подтверждаем вручную.</td></tr>
+      <tr><td><b>Крипта</b></td><td>Бот сразу создаёт счёт на точную сумму. Оплата засчитывается автоматически.</td></tr>
+    </table>
+    <p class="muted" style="margin-top:11px">Сумма к оплате всегда фиксированная — та, что показал бот. Округлять или досылать ничего не нужно.</p>
+  </div>
+
+  <div class="warn">
+    <p><b>Важно про ручную оплату.</b> При переводе на карту или СБП обязательно нажми кнопку «Проверить оплату» после перевода. Без этого бот не узнает, что деньги пришли, и заказ останется в ожидании.</p>
+  </div>
+
+  <div class="card">
+    <h2><span class="ico">⚡</span> Сколько ждать</h2>
+    <p>Обычно <b>15–60 минут</b> в рабочее время. Заказы идут в порядке очереди — чем раньше оформил, тем раньше получил.</p>
+    <p>Если заказ пришёл позже {hours_short} — выдача утром следующим днём, первым делом.</p>
+    <p class="muted">Товар выдаётся вручную, поэтому в час пик очередь может быть дольше. Мы не пропадаем — как выдадим, придёт сообщение.</p>
+  </div>
+
+  <div class="card">
+    <h2><span class="ico">🎯</span> Что прислать по каждой игре</h2>
+    <table>
+      <tr><th>Товар</th><th>Что нужно</th></tr>
+      <tr><td><b>Brawl Stars</b></td><td>Тег игрока: <code>#2PP0LRQ8</code> — решётка и 8–9 символов. Найти в профиле игры.</td></tr>
+      <tr><td><b>PUBG Mobile</b></td><td>Числовой ID из профиля (только цифры, не ник).</td></tr>
+      <tr><td><b>Steam</b></td><td>Ссылка на профиль или логин аккаунта.</td></tr>
+      <tr><td><b>Roblox</b></td><td>Ник аккаунта или подарочная карта — уточняется в описании товара.</td></tr>
+      <tr><td><b>Fortnite</b></td><td>Только подарочная карта с кодом. Регион карты должен совпадать с регионом аккаунта.</td></tr>
+      <tr><td><b>Telegram Stars</b></td><td>Только @username — без ссылок и номеров.</td></tr>
+      <tr><td><b>Telegram Premium</b></td><td>Только @username. Пароль не нужен.</td></tr>
+    </table>
+  </div>
+
+  <details open>
+    <summary>Где взять тег в Brawl Stars</summary>
+    <div class="d-body">
+      <p>Открой игру → нажми на свой аватар в левом верхнем углу → под ником будет тег вида <code>#ABC123XYZ</code>.</p>
+      <p>Копируй его целиком, вместе с решёткой. Если решётки нет — ничего страшного, бот добавит сам.</p>
+      <p><b>Внимание:</b> тег — это не ник. Ник вроде «ProPlayer2010» не подойдёт, нужны именно символы после решётки.</p>
+    </div>
+  </details>
+
+  <details>
+    <summary>Где взять ID в PUBG Mobile</summary>
+    <div class="d-body">
+      <p>Открой игру → нажми на иконку профиля слева → под ником будет строка из цифр. Это и есть ID.</p>
+      <p>Иногда его называют «Character ID». Нужны только цифры, обычно 9–10 знаков.</p>
+      <p>Проверь, что копируешь именно из профиля, а не из ника в лобби.</p>
+    </div>
+  </details>
+
+  <details>
+    <summary>Почему нельзя пополнить по нику</summary>
+    <div class="d-body">
+      <p>У большинства игр ник не уникален — двух игроков с одинаковым ником может быть сколько угодно. Поэтому пополнение идёт по уникальному идентификатору: тегу, ID или @username.</p>
+      <p>Именно поэтому в боте у каждой игры своё поле — не перепутай, куда что вставлять.</p>
+    </div>
+  </details>
+
+  <div class="card">
+    <h2><span class="ico">🔐</span> Безопасность аккаунта</h2>
+    <p><b>Мы никогда не просим пароль, код из SMS или доступ к почте.</b> Для пополнения нужен только публичный идентификатор: тег, ID или @username.</p>
+    <p>Если кто-то в Telegram пишет тебе от имени магазина и просит пароль — это мошенник. Пиши сразу в поддержку по контакту из бота.</p>
+  </div>
+
+  <div class="warn">
+    <p><b>Регион имеет значение.</b> Подарочные карты (Roblox, Fortnite, Steam) привязаны к региону. Карта одного региона может не активироваться в аккаунте другого. Если не уверен — спроси в поддержке до оплаты.</p>
+  </div>
+
+  <details>
+    <summary>Ошибся в ID или теге — что делать</summary>
+    <div class="d-body">
+      <p>Напиши в поддержку <b>сразу</b>, не дожидаясь выдачи. Пока заказ не выполнен, данные обычно можно исправить.</p>
+      <p>Если товар уже зачислен на чужой аккаунт — вернуть его невозможно, ни мы, ни поставщик этого сделать не можем. Поэтому проверяй данные перед отправкой.</p>
+    </div>
+  </details>
+
+  <details>
+    <summary>Что если товара нет в наличии</summary>
+    <div class="d-body">
+      <p>Мы сразу напишем в чат и предложим два варианта: подождать поступления или вернуть деньги.</p>
+      <p>Возврат делаем тем же способом, которым была оплата: на карту, по СБП или в крипте.</p>
+    </div>
+  </details>
+
+  <details>
+    <summary>Возврат денег</summary>
+    <div class="d-body">
+      <p>Возврат возможен, если товар ещё не выдан: нет в наличии, заказ не удалось выполнить, оплата пришла дважды.</p>
+      <p>Если товар уже зачислен на аккаунт — возврат невозможен, это правило любого магазина цифровых товаров.</p>
+      <p>Деньги возвращаем в течение 24 часов после согласования.</p>
+    </div>
+  </details>
+
+  <details>
+    <summary>Как узнать статус заказа</summary>
+    <div class="d-body">
+      <p>Бот присылает сообщение на каждом этапе: заказ создан → оплата подтверждена → товар выдан.</p>
+      <p>Если сообщений давно нет — напиши в поддержку и укажи номер заказа из первого сообщения.</p>
+    </div>
+  </details>
+
+  <details>
+    <summary>Почему цены ниже официальных</summary>
+    <div class="d-body">
+      <p>Мы работаем напрямую с поставщиками цифровых товаров, без посредников и без наценки магазина-перепродавца.</p>
+      <p>Из-за этого же цена может меняться вслед за курсом — актуальная цена всегда та, что показана в боте на момент заказа.</p>
+    </div>
+  </details>
+
+  <details>
+    <summary>Не пришло сообщение после оплаты</summary>
+    <div class="d-body">
+      <p>Подожди 2–3 минуты. При оплате криптой подтверждение иногда занимает до пары минут.</p>
+      <p>Если дольше — нажми «Проверить оплату» ещё раз. Если и это не помогло, напиши в поддержку: приложи сумму, способ оплаты и время перевода.</p>
+    </div>
+  </details>
+
+  <div class="support">
+    <h3>Не нашёл ответ?</h3>
+    <p>Напиши нам — разберёмся вместе.</p>
+    <a class="btn" href="https://t.me/{support}">💬 Написать в поддержку</a>
+    <button class="close" onclick="tgClose()">Закрыть</button>
+  </div>
+
+  <div class="foot">
+    {store} · ответы на частые вопросы<br>
+    График: {hours}
+  </div>
+
+</div>
+
+<script>
+  function tgClose(){
+    if (window.Telegram && Telegram.WebApp) { Telegram.WebApp.close(); }
+    else { window.history.back(); }
+  }
+  try {
+    if (window.Telegram && Telegram.WebApp) {
+      Telegram.WebApp.ready();
+      Telegram.WebApp.expand();
+      if (Telegram.WebApp.setHeaderColor) Telegram.WebApp.setHeaderColor('#0e1117');
+      if (Telegram.WebApp.setBackgroundColor) Telegram.WebApp.setBackgroundColor('#0e1117');
+    }
+  } catch (e) {}
+  document.querySelectorAll('details').forEach(function(d){
+    d.addEventListener('toggle', function(){
+      if (d.open) {
+        document.querySelectorAll('details').forEach(function(o){
+          if (o !== d) o.open = false;
+        });
+      }
+    });
+  });
+</script>
+</body>
+</html>
+"""
+
+
+def render_faq_page() -> str:
+    """Подставляет актуальные данные в страницу FAQ."""
+    return (
+        FAQ_PAGE
+        .replace("{img_faq}", IMG_FAQ)
+        .replace("{store}", STORE_NAME)
+        .replace("{hours_short}", "23:00")
+        .replace("{hours}", WORK_HOURS)
+        .replace("{support}", SUPPORT_USERNAME)
+    )
+
+
 bot = Bot(token=TOKEN)
 dp = Dispatcher()
 client = MyStarsClient.production(MYSTARS_API_KEY) if MYSTARS_API_KEY else None
@@ -224,7 +545,7 @@ orders = load_orders()
 def main_reply_keyboard():
     return ReplyKeyboardMarkup(
         keyboard=[
-            [KeyboardButton(text="🛒 Каталог"), KeyboardButton(text="❓ FAQ")],
+            [KeyboardButton(text="🛒 Каталог"), KeyboardButton(text="❓ FAQ", web_app=WebAppInfo(url=FAQ_URL))],
             [KeyboardButton(text="ℹ️ О нас"), KeyboardButton(text="🆘 Поддержка")],
         ],
         resize_keyboard=True,
@@ -354,6 +675,7 @@ async def start(message: types.Message):
         "✈️ Telegram Stars и 💎 Premium\n"
         "🎬 AI Studio — нейросети на заказ\n\n"
         "⚡ Заказы идут в порядке очереди, обычно 15–60 минут\n"
+        f"{hours_note()}\n"
         "💳 Оплата: карта, СБП, крипта\n"
         "🛡 Без паролей и без риска для аккаунта\n\n"
         "Выбирай, что нужно 👇"
@@ -367,7 +689,7 @@ async def about_us(message: types.Message):
         f"ℹ️ <b>О {STORE_NAME}</b>\n\n"
         f"Добро пожаловать в {STORE_NAME}! Мы — команда энтузиастов, которая делает пополнение игровых аккаунтов максимально быстрым, удобным и безопасным.\n\n"
         "Почему выбирают нас?\n"
-        "⚡ <b>Скорость:</b> Обрабатываем заказы в порядке очереди — обычно 15–60 минут в рабочее время.\n"
+        f"⚡ <b>Скорость:</b> Обрабатываем заказы в порядке очереди — обычно 15–60 минут в рабочее время.\n🕐 <b>График:</b> {WORK_HOURS}\n"
         "🛡 <b>Безопасность:</b> Работаем только через проверенные каналы, чтобы твой аккаунт не попал под бан.\n"
         "💎 <b>Выгодные цены:</b> Наши цены ниже официальных магазинов.\n"
         "🤝 <b>Поддержка:</b> Всегда на связи и готовы помочь с любым вопросом.\n\n"
@@ -378,18 +700,38 @@ async def about_us(message: types.Message):
 
 @dp.message(F.text == "❓ FAQ")
 async def faq_reply(message: types.Message):
-    # Картинка отдельно, текст отдельно: в подпись к фото 1024 символа, FAQ длиннее.
+    """Открывает FAQ отдельной страницей — чат не засоряется."""
     await send_card(
         message, IMG_FAQ,
         "❓ <b>Частые вопросы</b>\n\n"
-        "Собрали всё, о чём спрашивают чаще всего 👇",
+        "Всё о заказах, оплате и выдаче — на отдельной странице. "
+        "Открывается прямо здесь, в Telegram 👇",
     )
-    await message.answer(FAQ_TEXT.replace("{store}", STORE_NAME), parse_mode="HTML")
+    await message.answer(
+        "Нажми кнопку ниже:",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(
+                text="📖 Открыть FAQ",
+                web_app=WebAppInfo(url=FAQ_URL),
+            )
+        ]]),
+    )
+
+
+@dp.message(Command("faq"))
+async def faq_command(message: types.Message):
+    await faq_reply(message)
 
 
 @dp.message(F.text == "🆘 Поддержка")
 async def support_reply(message: types.Message):
-    text = f"🆘 <b>Поддержка</b>\n\nЕсли у тебя возникли вопросы, напиши нам:\n👉 @{SUPPORT_USERNAME}"
+    text = (
+        f"🆘 <b>Поддержка</b>\n\n"
+        f"Если у тебя возникли вопросы, напиши нам:\n👉 @{SUPPORT_USERNAME}\n\n"
+        f"🕐 <b>График:</b> {WORK_HOURS}\n"
+        "Отвечаем в рабочее время, обычно в течение 15–30 минут. "
+        "Заказы, оплаченные ночью, выдаём первыми с утра."
+    )
     await send_card(message, IMG_SUPPORT, text)
 
 
@@ -411,7 +753,7 @@ async def telegram_menu(callback: types.CallbackQuery):
     text = (
         "✈️ <b>Telegram</b>\n\n"
         "⭐ <b>Звёзды</b> — пополнение баланса на свой аккаунт\n"
-        "💎 <b>Premium</b> — подписка на 1, 3 или 12 месяцев\n\n"
+        "💎 <b>Premium</b> — подписка на 3 или 12 месяцев\n\n"
         "Что нужно?"
     )
     await send_card(callback.message, IMG_TELEGRAM, text, telegram_keyboard())
@@ -593,7 +935,8 @@ async def process_id(message: types.Message, state: FSMContext):
     buttons.append([InlineKeyboardButton(text="🏦 СБП (Вручную)", callback_data=f"pay_sbp_{oid}")])
 
     await message.answer(
-        f"Отлично! Логин/ID: {login}\nСумма к оплате: {data['price']}₽.\n\nВыбери способ оплаты:",
+        f"Отлично! Логин/ID: {login}\nСумма к оплате: {data['price']}₽.\n\n"
+        f"{hours_note()}\n\nВыбери способ оплаты:",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
     )
 
@@ -861,6 +1204,16 @@ async def handle_ping(request):
     return web.Response(text="OK")
 
 
+async def handle_faq_page(request):
+    """Страница FAQ для кнопки внутри Telegram."""
+    return web.Response(
+        text=render_faq_page(),
+        content_type="text/html",
+        charset="utf-8",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
 async def handle_crypto_webhook(request):
     raw = await request.read()
     if not crypto_signature_ok(raw, request.headers.get("crypto-pay-api-signature")):
@@ -885,6 +1238,7 @@ def main():
     SimpleRequestHandler(dispatcher=dp, bot=bot).register(app, path=WEBHOOK_PATH)
     setup_application(app, dp, bot=bot)
     app.router.add_get("/ping", handle_ping)
+    app.router.add_get("/faq", handle_faq_page)
     app.router.add_post("/crypto_webhook", handle_crypto_webhook)
     app.router.add_post("/mystars_webhook", handle_mystars_webhook)
     app.on_startup.append(on_startup)
