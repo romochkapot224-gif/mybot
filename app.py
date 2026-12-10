@@ -48,6 +48,68 @@ def is_working_now() -> bool:
     return WORK_START <= datetime.now(KHV_TZ).hour < WORK_END
 
 
+def profile_strings() -> tuple[str, str, str]:
+    """Возвращает (имя, короткое описание, описание) под текущее время.
+
+    Открыто — просто имя магазина, без пометок.
+    Закрыто — к имени добавляется «🔴 Закрыто», и заполняются описания.
+    """
+    if is_working_now():
+        # В рабочее время — ничего лишнего: просто имя магазина.
+        name = BOT_BASE_NAME
+        short = ""  # пустая строка убирает короткое описание
+        desc = (
+            f"Пополняем игры и Telegram: Steam, Brawl Stars, Roblox, PUBG, Fortnite, "
+            f"а также Telegram Stars и Premium.\n\n"
+            f"Выбрал → оплатил → получил. Пароль не нужен, только ID или @username.\n\n"
+            f"🕐 График: {WORK_HOURS}. Заказы выдаём в течение 15–60 минут."
+        )
+    else:
+        # В нерабочее — предупреждаем, чтобы клиент не ждал молча.
+        name = f"{BOT_BASE_NAME} 🔴 Закрыто"
+        short = f"🔴 Закрыто · работаем {WORK_START}:00–{WORK_END}:00 по Хабаровску"
+        desc = (
+            f"🔴 Сейчас закрыто. Заказ можно оформить и оплатить — "
+            f"выдадим первым делом утром.\n\n"
+            f"Пополняем игры и Telegram: Steam, Brawl Stars, Roblox, PUBG, Fortnite, "
+            f"а также Telegram Stars и Premium.\n\n"
+            f"Выбрал → оплатил → получил. Пароль не нужен, только ID или @username.\n\n"
+            f"🕐 График: {WORK_HOURS}."
+        )
+    return name[:64], short[:120], desc[:512]
+
+
+_last_profile_state = None
+
+
+async def apply_profile_status(force: bool = False) -> None:
+    """Меняет имя и описания бота, если сменилось «открыто/закрыто»."""
+    global _last_profile_state
+    state = is_working_now()
+    if not force and state == _last_profile_state:
+        return
+    name, short, desc = profile_strings()
+    try:
+        await bot.set_my_name(name=name)
+        await bot.set_my_short_description(short_description=short)
+        await bot.set_my_description(description=desc)
+        _last_profile_state = state
+        print(f"PROFILE: {'открыто' if state else 'закрыто'} → {name}", flush=True)
+    except Exception as e:
+        print(f"PROFILE UPDATE ERROR: {type(e).__name__}: {e}", flush=True)
+
+
+async def profile_watcher() -> None:
+    """Раз в 5 минут проверяет время и обновляет статус в шапке."""
+    await asyncio.sleep(10)
+    while True:
+        try:
+            await apply_profile_status()
+        except Exception as e:
+            print(f"PROFILE WATCHER ERROR: {type(e).__name__}: {e}", flush=True)
+        await asyncio.sleep(300)
+
+
 def hours_note() -> str:
     """Строка про график: днём одна, ночью другая."""
     if is_working_now():
@@ -73,6 +135,8 @@ FN_PACKS = [
 ]
 MYSTARS_WEBHOOK_SECRET = os.environ.get("MYSTARS_WEBHOOK_SECRET", "")
 STORE_NAME = os.environ.get("STORE_NAME", "GG Store")
+# Базовое имя бота — к нему добавляется 🟢/🔴 по расписанию
+BOT_BASE_NAME = os.environ.get("BOT_BASE_NAME", STORE_NAME)
 
 IMG_START = "https://i.postimg.cc/5tfxG0Hc/2fa672f70adfa4324dc62e2ae2bcda11-5a46cdcc-bfb8-48d9-aeb7-3a0445200be4.jpg"
 IMG_FAQ = "https://i.postimg.cc/YqmY2XdC/4b239577cddbb360dcedd6207f4c68b8-ec44a4f4-5483-4920-b3f7-32a558f3828e-(1).jpg"
@@ -1231,6 +1295,8 @@ async def on_startup(app: web.Application):
     await bot.delete_webhook(drop_pending_updates=False)
     await bot.set_webhook(WEBHOOK_URL)
     app["crypto_poller"] = asyncio.create_task(crypto_poller())
+    await apply_profile_status(force=True)
+    app["profile_watcher"] = asyncio.create_task(profile_watcher())
 
 
 def main():
