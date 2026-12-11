@@ -596,6 +596,10 @@ dp = Dispatcher()
 client = MyStarsClient.production(MYSTARS_API_KEY) if MYSTARS_API_KEY else None
 
 
+class AdminStates(StatesGroup):
+    waiting_code = State()
+
+
 class BuyStates(StatesGroup):
     waiting_for_id = State()
     waiting_for_amount = State()
@@ -1067,6 +1071,24 @@ async def item_chosen(callback: types.CallbackQuery, state: FSMContext):
     elif game == "fortnite":
         prompt = ("Введи e-mail или ник аккаунта Epic Games, куда зачислить V-Bucks.\n"
                   "⚠️ Регион аккаунта должен совпадать с регионом карты, иначе код не активируется.")
+    elif game == "brawl":
+        prompt = ("Введи свой <b>Player Tag</b> из игры — он начинается с # и выглядит так: <code>#2PP0JCVV9</code>\n\n"
+                  "Где найти: открой Brawl Stars → нажми на свой аватар в левом верхнем углу → тег будет под ником.\n\n"
+                  "⚠️ <b>Важно:</b> аккаунт должен быть привязан к Supercell ID. Без привязки гемы не дойдут — "
+                  "проверь заранее в настройках игры.\n\n"
+                  "⏱ Гемы приходят в течение 30 минут после оплаты.")
+    elif game == "pubg":
+        prompt = ("Введи свой <b>Player ID</b> из PUBG Mobile — это число из 9–11 цифр.\n\n"
+                  "Где найти: открой игру → вкладка «Профиль» → под ником будет ID.")
+    elif game == "roblox":
+        prompt = ("🎁 <b>Roblox продаётся подарочным кодом.</b>\n\n"
+                  "Код придёт сюда в чат после оплаты — активируешь его сам на <b>roblox.com/redeem</b>.\n"
+                  "Номинал карты зачисляется в Robux автоматически, по валюте твоего аккаунта.\n\n"
+                  "Напиши <b>регион своего аккаунта Roblox</b> (например: RU, KZ, TR, US) — "
+                  "нужно, чтобы подобрать подходящую карту.")
+    elif game == "steam":
+        prompt = ("Введи <b>ссылку на профиль Steam</b> или свой логин.\n\n"
+                  "Где найти: Steam → наведи на своё имя → «Профиль» → скопируй адрес из строки браузера.")
     else:
         prompt = "Введи свой логин/ID:"
     await callback.message.answer(f"Ты выбрал {display_name}.\nК оплате: {final_price}₽.\n\n{prompt}")
@@ -1171,9 +1193,17 @@ async def process_id(message: types.Message, state: FSMContext):
     buttons.append([InlineKeyboardButton(text="💳 Перевод на карту (Вручную)", callback_data=f"pay_card_{oid}")])
     buttons.append([InlineKeyboardButton(text="🏦 СБП (Вручную)", callback_data=f"pay_sbp_{oid}")])
 
+    warn = ""
+    if data.get("game") == "brawl":
+        warn = ("❗️ <b>ВАЖНО ПЕРЕД ОПЛАТОЙ</b> ❗️\n"
+                "Аккаунт <b>обязательно</b> должен быть привязан к <b>Supercell ID</b>.\n"
+                "Если привязки нет — гемы не дойдут, а деньги вернуть не получится.\n"
+                "Проверь в игре: настройки → Supercell ID.\n\n")
+
     await message.answer(
-        f"Отлично! Логин/ID: {login}\nСумма к оплате: {data['price']}₽.\n\n"
-        f"{hours_note()}\n\nВыбери способ оплаты:",
+        f"Отлично! Твой ID: {login}\nСумма к оплате: {data['price']}₽.\n\n"
+        f"{warn}"
+        f"Выбери способ оплаты:",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
     )
 
@@ -1354,8 +1384,71 @@ async def admin_fulfil(callback: types.CallbackQuery):
 
     await callback.message.answer(
         f"Проверь выдачу заказа {oid} ({order['name']}, {order['login']}). Когда выдача готова, нажми:",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="✅ Выдано, сообщить клиенту", callback_data=f"admin_done_{oid}")]]),
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=(
+            [[InlineKeyboardButton(text="📨 Отправить код клиенту", callback_data=f"admin_code_{oid}")]]
+            if order.get("game") in ("roblox", "fortnite") else []
+        ) + [[InlineKeyboardButton(text="✅ Выдано, сообщить клиенту", callback_data=f"admin_done_{oid}")]]),
     )
+
+
+@dp.callback_query(F.data.startswith("admin_code_"))
+async def admin_code_start(callback: types.CallbackQuery, state: FSMContext):
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("Нет доступа", show_alert=True)
+        return
+    await callback.answer()
+    oid = callback.data.removeprefix("admin_code_")
+    order = orders.get(oid)
+    if not order:
+        await callback.message.answer("Заказ не найден.")
+        return
+    await state.update_data(code_oid=oid)
+    await state.set_state(AdminStates.waiting_code)
+    await callback.message.answer(
+        f"Пришли код для заказа {oid} ({order['name']}).\n"
+        "Отправь его одним сообщением — бот сразу перешлёт клиенту."
+    )
+
+
+@dp.message(AdminStates.waiting_code)
+async def admin_code_send(message: types.Message, state: FSMContext):
+    if message.from_user.id != ADMIN_ID:
+        return
+    data = await state.get_data()
+    oid = data.get("code_oid")
+    code = (message.text or "").strip()
+    if not code:
+        await message.answer("Пришли код текстом.")
+        return
+    order = orders.get(oid)
+    if not order:
+        await message.answer("Заказ не найден.")
+        await state.clear()
+        return
+    order["status"] = "fulfilled"
+    order["code"] = code
+    save_orders()
+
+    how = ("1. Открой <b>roblox.com/redeem</b> и войди в аккаунт\n"
+           "2. Введи код из сообщения\n"
+           "3. Нажми «Redeem» — баланс зачислится сразу"
+           if order.get("game") == "roblox" else
+           "1. Открой <b>epicgames.com/redeem</b>\n"
+           "2. Войди в аккаунт Epic Games\n"
+           "3. Введи код и подтверди")
+
+    await bot.send_message(
+        order["user_id"],
+        f"🎁 <b>Твой код готов!</b>\n\n"
+        f"Заказ: {order['name']}\n\n"
+        f"Код: <code>{code}</code>\n\n"
+        f"Как активировать:\n{how}\n\n"
+        "⚠️ Код одноразовый, никому его не пересылай.\n"
+        "Если что-то не получилось — напиши в поддержку, поможем.",
+        parse_mode="HTML",
+    )
+    await message.answer(f"✅ Код отправлен клиенту по заказу {oid}.")
+    await state.clear()
 
 
 @dp.callback_query(F.data.startswith("admin_done_"))
