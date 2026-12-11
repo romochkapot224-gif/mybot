@@ -32,6 +32,13 @@ WEBHOOK_HOST = os.environ.get("WEBHOOK_URL", "https://mybot-w3ie.onrender.com")
 WEBHOOK_PATH = "/webhook"
 WEBHOOK_URL = f"{WEBHOOK_HOST}{WEBHOOK_PATH}"
 ORDERS_FILE = os.environ.get("ORDERS_FILE", "orders.json")
+# Постоянное хранилище заказов. На бесплатном Render диск стирается при каждом
+# перезапуске, поэтому копия уезжает в приватный gist на GitHub.
+# Нужен только GIST_TOKEN — сам gist найдётся или создастся автоматически.
+GIST_TOKEN = os.environ.get("GIST_TOKEN", "")
+GIST_ID = os.environ.get("GIST_ID", "")
+GIST_DESCRIPTION = "GG Store orders"
+GIST_FILENAME = "orders.json"
 MARKUP = 1.08
 
 # Курс закупки V-Bucks: рублей за 1$. Поменяй под свой — цены пересчитаются сами.
@@ -612,14 +619,151 @@ def load_orders():
             return json.load(f)
     except FileNotFoundError:
         return {}
+    except Exception as e:
+        print(f"ORDERS: локальный файл не прочитался — {type(e).__name__}: {e}", flush=True)
+        return {}
+
+
+_orders_version = 0      # сколько раз менялись заказы
+_orders_synced = 0       # до какой версии данные уже в облаке
 
 
 def save_orders():
-    with open(ORDERS_FILE, "w", encoding="utf-8") as f:
-        json.dump(orders, f, ensure_ascii=False, indent=2)
+    """Пишет локальную копию и помечает данные к отправке в облако."""
+    global _orders_version
+    try:
+        with open(ORDERS_FILE, "w", encoding="utf-8") as f:
+            json.dump(orders, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print(f"ORDERS: локально не записалось — {type(e).__name__}: {e}", flush=True)
+    _orders_version += 1
 
 
 orders = load_orders()
+
+
+def _gist_headers():
+    return {
+        "Authorization": f"Bearer {GIST_TOKEN}",
+        "Accept": "application/vnd.github+json",
+    }
+
+
+async def gist_resolve_id() -> str:
+    """Находит наше хранилище среди гистов или создаёт новое."""
+    global GIST_ID
+    if GIST_ID:
+        return GIST_ID
+    if not GIST_TOKEN:
+        return ""
+    try:
+        async with aiohttp.ClientSession() as s:
+            async with s.get(
+                "https://api.github.com/gists?per_page=100",
+                headers=_gist_headers(),
+                timeout=aiohttp.ClientTimeout(total=20),
+            ) as r:
+                data = await r.json()
+            if isinstance(data, list):
+                for g in data:
+                    if g.get("description") == GIST_DESCRIPTION:
+                        GIST_ID = g["id"]
+                        print(f"ORDERS: хранилище найдено ({GIST_ID})", flush=True)
+                        return GIST_ID
+            else:
+                print(f"ORDERS: GitHub не отдал список — {data}", flush=True)
+                return ""
+            async with s.post(
+                "https://api.github.com/gists",
+                headers=_gist_headers(),
+                json={
+                    "description": GIST_DESCRIPTION,
+                    "public": False,
+                    "files": {GIST_FILENAME: {"content": "{}"}},
+                },
+                timeout=aiohttp.ClientTimeout(total=20),
+            ) as r:
+                data = await r.json()
+        if data.get("id"):
+            GIST_ID = data["id"]
+            print(f"ORDERS: хранилище создано ({GIST_ID})", flush=True)
+            return GIST_ID
+        print(f"ORDERS: создать хранилище не вышло — {data}", flush=True)
+    except Exception as e:
+        print(f"ORDERS: сеть до GitHub подвела — {type(e).__name__}: {e}", flush=True)
+    return ""
+
+
+async def gist_pull() -> dict:
+    gid = await gist_resolve_id()
+    if not gid:
+        return {}
+    try:
+        async with aiohttp.ClientSession() as s:
+            async with s.get(
+                f"https://api.github.com/gists/{gid}",
+                headers=_gist_headers(),
+                timeout=aiohttp.ClientTimeout(total=20),
+            ) as r:
+                data = await r.json()
+        content = (data.get("files") or {}).get(GIST_FILENAME, {}).get("content") or ""
+        return json.loads(content) if content.strip() else {}
+    except Exception as e:
+        print(f"ORDERS: из облака не забралось — {type(e).__name__}: {e}", flush=True)
+        return {}
+
+
+async def gist_push() -> bool:
+    gid = await gist_resolve_id()
+    if not gid:
+        return False
+    try:
+        async with aiohttp.ClientSession() as s:
+            async with s.patch(
+                f"https://api.github.com/gists/{gid}",
+                headers=_gist_headers(),
+                json={"files": {GIST_FILENAME: {"content": json.dumps(orders, ensure_ascii=False, indent=2)}}},
+                timeout=aiohttp.ClientTimeout(total=25),
+            ) as r:
+                return r.status == 200
+    except Exception as e:
+        print(f"ORDERS: в облако не ушло — {type(e).__name__}: {e}", flush=True)
+        return False
+
+
+async def orders_startup_sync() -> None:
+    """Поднимает заказы из облака на старте. Локальные не теряются при слиянии."""
+    global _orders_synced
+    if not GIST_TOKEN:
+        print("ORDERS: облако не настроено — при перезапуске заказы пропадут", flush=True)
+        return
+    remote = await gist_pull()
+    if remote:
+        merged = dict(remote)
+        for k, v in orders.items():
+            merged.setdefault(k, v)
+        orders.clear()
+        orders.update(merged)
+        print(f"ORDERS: поднято {len(orders)} заказов из облака", flush=True)
+    save_orders()
+    _orders_synced = _orders_version - 1
+
+
+async def orders_sync_loop() -> None:
+    """Раз в 5 секунд отправляет изменения в облако, если они есть."""
+    global _orders_synced
+    await asyncio.sleep(5)
+    while True:
+        try:
+            if GIST_TOKEN and _orders_version != _orders_synced:
+                version = _orders_version
+                if await gist_push():
+                    _orders_synced = version
+                else:
+                    _orders_synced = max(_orders_synced, version - 1)
+        except Exception as e:
+            print(f"ORDERS SYNC ERROR: {type(e).__name__}: {e}", flush=True)
+        await asyncio.sleep(5)
 
 
 def main_reply_keyboard():
@@ -1285,6 +1429,32 @@ async def handle_mystars_webhook(request):
     return web.Response(text="OK")
 
 
+async def crypto_setup_webhook() -> None:
+    """Сообщаем CryptoBot адрес для мгновенных уведомлений об оплате.
+
+    Без этого работает только проверка раз в минуту — оплата засчитается,
+    но с задержкой до 60 секунд. С вебхуком — сразу.
+    """
+    if not CRYPTOBOT_API_TOKEN:
+        print("CRYPTO SETUP: токен не задан — оплата только через проверку", flush=True)
+        return
+    try:
+        async with aiohttp.ClientSession() as s:
+            async with s.post(
+                f"{CRYPTO_API}/setWebhook",
+                json={"url": f"{WEBHOOK_HOST}/crypto_webhook"},
+                headers={"Crypto-Pay-API-Token": CRYPTOBOT_API_TOKEN},
+                timeout=aiohttp.ClientTimeout(total=20),
+            ) as r:
+                data = await r.json()
+        if data.get("ok"):
+            print("CRYPTO SETUP: вебхук установлен, оплата засчитывается мгновенно", flush=True)
+        else:
+            print(f"CRYPTO SETUP: не удалось установить вебхук — {data}", flush=True)
+    except Exception as e:
+        print(f"CRYPTO SETUP ERROR: {type(e).__name__}: {e}", flush=True)
+
+
 async def crypto_poller():
     """Страховка: раз в минуту проверяет неоплаченные счета CryptoBot.
     Если вебхук дошёл — заказ уже оплачен, и проверка ничего не делает."""
@@ -1343,6 +1513,9 @@ async def handle_crypto_webhook(request):
 async def on_startup(app: web.Application):
     await bot.delete_webhook(drop_pending_updates=False)
     await bot.set_webhook(WEBHOOK_URL)
+    await orders_startup_sync()
+    app["orders_sync"] = asyncio.create_task(orders_sync_loop())
+    await crypto_setup_webhook()
     app["crypto_poller"] = asyncio.create_task(crypto_poller())
     await apply_profile_status(force=True)
     app["profile_watcher"] = asyncio.create_task(profile_watcher())
