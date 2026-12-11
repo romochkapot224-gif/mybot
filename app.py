@@ -611,6 +611,11 @@ def needs_manual_premium(order: dict) -> bool:
     return order.get("game") == "tgprem" and order.get("months") not in (3, 6, 12)
 
 
+def esc(t) -> str:
+    """Экранирование текста, который вставляется в HTML-сообщение."""
+    return (str(t).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+
+
 def valid_username(login: str) -> bool:
     """Простая проверка юзернейма Telegram: 5–32 символа, буквы/цифры/подчёркивания."""
     import re
@@ -1091,7 +1096,10 @@ async def item_chosen(callback: types.CallbackQuery, state: FSMContext):
                   "Где найти: Steam → наведи на своё имя → «Профиль» → скопируй адрес из строки браузера.")
     else:
         prompt = "Введи свой логин/ID:"
-    await callback.message.answer(f"Ты выбрал {display_name}.\nК оплате: {final_price}₽.\n\n{prompt}")
+    await callback.message.answer(
+        f"Ты выбрал <b>{esc(display_name)}</b>.\nК оплате: <b>{final_price}₽</b>.\n\n{prompt}",
+        parse_mode="HTML",
+    )
     await state.set_state(BuyStates.waiting_for_id)
 
 
@@ -1201,10 +1209,11 @@ async def process_id(message: types.Message, state: FSMContext):
                 "Проверь в игре: настройки → Supercell ID.\n\n")
 
     await message.answer(
-        f"Отлично! Твой ID: {login}\nСумма к оплате: {data['price']}₽.\n\n"
+        f"Отлично! Твой ID: <b>{esc(login)}</b>\nСумма к оплате: <b>{data['price']}₽</b>.\n\n"
         f"{warn}"
         f"Выбери способ оплаты:",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+        parse_mode="HTML",
     )
 
 
