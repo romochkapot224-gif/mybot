@@ -1532,27 +1532,29 @@ async def handle_mystars_webhook(request):
 
 
 async def crypto_setup_webhook() -> None:
-    """Сообщаем CryptoBot адрес для мгновенных уведомлений об оплате.
+    """У CryptoBot в API нет метода setWebhook — адрес задаётся в самом боте @CryptoBot.
 
-    Без этого работает только проверка раз в минуту — оплата засчитается,
-    но с задержкой до 60 секунд. С вебхуком — сразу.
+    Поэтому здесь только проверяем, что токен живой, и печатаем адрес, который надо вписать.
+    Если адрес не задан — оплата всё равно засчитывается: crypto_poller проверяет счета раз в минуту.
     """
     if not CRYPTOBOT_API_TOKEN:
-        print("CRYPTO SETUP: токен не задан — оплата только через проверку", flush=True)
+        print("CRYPTO SETUP: токен не задан — оплата только через проверку раз в минуту", flush=True)
         return
     try:
         async with aiohttp.ClientSession() as s:
-            async with s.post(
-                f"{CRYPTO_API}/setWebhook",
-                json={"url": f"{WEBHOOK_HOST}/crypto_webhook"},
+            async with s.get(
+                f"{CRYPTO_API}/getMe",
                 headers={"Crypto-Pay-API-Token": CRYPTOBOT_API_TOKEN},
-                timeout=aiohttp.ClientTimeout(total=20),
+                timeout=aiohttp.ClientTimeout(total=15),
             ) as r:
                 data = await r.json()
         if data.get("ok"):
-            print("CRYPTO SETUP: вебхук установлен, оплата засчитывается мгновенно", flush=True)
+            app_name = (data.get("result") or {}).get("name", "приложение")
+            print(f"CRYPTO SETUP: токен рабочий ({app_name})", flush=True)
+            print(f"CRYPTO SETUP: Webhook URL для @CryptoBot → {WEBHOOK_HOST}/crypto_webhook", flush=True)
+            print("CRYPTO SETUP: пока адрес не вписан, оплата засчитывается проверкой раз в минуту", flush=True)
         else:
-            print(f"CRYPTO SETUP: не удалось установить вебхук — {data}", flush=True)
+            print(f"CRYPTO SETUP: токен не принят — {data}", flush=True)
     except Exception as e:
         print(f"CRYPTO SETUP ERROR: {type(e).__name__}: {e}", flush=True)
 
