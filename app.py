@@ -22,6 +22,9 @@ from mystars_faas import MyStarsClient, verify_webhook_signature
 TOKEN = os.environ["BOT_TOKEN"]
 ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))
 MYSTARS_API_KEY = os.environ.get("MYSTARS_API_KEY")
+# Чем платим MyStars за выдачу: "usdt_ton" — USDT в сети TON, "ton" — GRAM.
+# Библиотека принимает только эти два значения, третьего нет.
+MYSTARS_PAY_CURRENCY = os.environ.get("MYSTARS_PAY_CURRENCY", "usdt_ton")
 CRYPTOBOT_API_TOKEN = os.environ.get("CRYPTOBOT_API_TOKEN")
 CRYPTO_API = "https://pay.crypt.bot/api"
 
@@ -875,6 +878,11 @@ async def mark_paid(oid, method):
     )
 
 
+def currency_label(code: str) -> str:
+    """Как называть валюту закупки админу. Клиенту эти названия не показываем."""
+    return "GRAM (TON)" if code == "ton" else "USDT в сети TON"
+
+
 def rub_to_usdt(rub: int) -> float:
     """Рубли в USDT с округлением ВВЕРХ до сотых — чтобы курс никогда не съедал маржу."""
     usdt = rub / USD_RUB
@@ -965,6 +973,52 @@ def crypto_signature_ok(raw, signature):
     secret = hashlib.sha256(CRYPTOBOT_API_TOKEN.encode()).digest()
     expected = hmac.new(secret, raw, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected, signature)
+
+
+@dp.message(Command("prices"))
+async def admin_prices(message: types.Message):
+    """Закупка у MyStars против цен в каталоге. Только для админа."""
+    if message.from_user.id != ADMIN_ID:
+        return
+    if not client:
+        await message.answer("❌ MYSTARS_API_KEY не задан — закупку не узнать.")
+        return
+    note = await message.answer("⏳ Запрашиваю закупку у MyStars...")
+    lines = []
+    try:
+        batch = await asyncio.to_thread(
+            client.get_pricing_batch,
+            quantities=[100, 200, 500, 1000],
+            payment_currency=MYSTARS_PAY_CURRENCY,
+        )
+        for q in batch.quotes:
+            lines.append(f"⭐ {q.quantity} звёзд — <b>{q.amount}</b> {currency_label(batch.currency)}")
+        if getattr(batch, "usdt_per_ton", None):
+            lines.append(f"<i>курс: 1 TON = {batch.usdt_per_ton} USDT</i>")
+    except Exception as e:
+        lines.append(f"⚠️ Звёзды: {type(e).__name__}: {e}")
+    for months in (3, 12):
+        try:
+            quote = await asyncio.to_thread(
+                client.get_pricing,
+                type="premium",
+                months=months,
+                payment_currency=MYSTARS_PAY_CURRENCY,
+            )
+            lines.append(f"💎 Premium {months} мес — <b>{quote.amount}</b> {currency_label(quote.currency)}")
+        except Exception as e:
+            lines.append(f"⚠️ Premium {months} мес: {type(e).__name__}: {e}")
+    catalog = "\n".join(
+        f"⭐ {qty} звёзд — {price}₽" for qty, price in ((100, 150), (200, 300), (500, 750), (1000, 1500))
+    )
+    await note.edit_text(
+        "📊 <b>Закупка у MyStars</b>\n\n"
+        + "\n".join(lines)
+        + "\n\n──────────────\n\n<b>Цены в каталоге:</b>\n"
+        + catalog
+        + "\n\nСравни: если закупка дороже цены каталога — заказ убыточный.",
+        parse_mode="HTML",
+    )
 
 
 @dp.message(Command("start"))
@@ -1457,7 +1511,7 @@ async def mystars_create(oid: str, order: dict):
         return None, "MyStars выдаёт Premium только на 3, 6 или 12 месяцев"
     common = dict(
         recipient=order["login"],
-        payment_currency="ton",
+        payment_currency=MYSTARS_PAY_CURRENCY,
         callback_url=f"{WEBHOOK_HOST}/mystars_webhook",
         idempotency_key=f"local-{oid}",
     )
@@ -1512,12 +1566,21 @@ async def admin_fulfil(callback: types.CallbackQuery):
         save_orders()
         pay = res.payment
         if pay:
+            fee_note = ""
+            fee = getattr(pay, "fee", None)
+            if fee and getattr(fee, "processing_fee", None):
+                fee_note = f"Комиссия сети (уже в сумме): {fee.processing_fee} {fee.currency}\n"
+            deadline = ""
+            if getattr(res, "expires_at", None):
+                deadline = f"⏳ Оплатить до: <b>{res.expires_at}</b>\n"
             await callback.message.answer(
                 f"🧾 <b>MyStars заказ {oid}</b>\n"
-                f"Получатель: <b>{order['login']}</b>\n"
-                f"Оплати в MyStars: <b>{pay.amount_units} {pay.currency}</b>\n"
+                f"Получатель: <b>{order['login']}</b>\n\n"
+                f"Оплати в MyStars: <b>{pay.amount_units} {currency_label(pay.currency)}</b>\n"
                 f"Адрес: <code>{pay.pay_to_address}</code>\n"
-                f"Комментарий (memo): <code>{pay.memo}</code>\n\n"
+                f"Комментарий (memo): <code>{pay.memo}</code>\n"
+                f"{fee_note}{deadline}\n"
+                "❗️ Комментарий обязателен — без него платёж вернётся отправителю.\n\n"
                 "Дальше всё автоматически: статус придёт вебхуком, клиент получит уведомление сам.",
                 parse_mode="HTML",
             )
