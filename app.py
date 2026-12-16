@@ -1091,6 +1091,79 @@ async def xrocket_diag(message: types.Message):
     await message.answer("\n".join(lines), parse_mode="HTML")
 
 
+MS_STATUS = {
+    "awaiting_payment": "⏳ Ждёт оплаты — деньги ещё не дошли",
+    "received": "📥 Платёж получен",
+    "paid": "✅ Оплачен, обрабатывается",
+    "reserved": "✅ Оплачен, обрабатывается",
+    "swapping": "🔄 Меняет валюту",
+    "funding": "🔄 Готовит оплату",
+    "purchasing": "🛒 Покупает звёзды",
+    "fulfilling": "📤 Отправляет звёзды",
+    "completed": "🎉 ГОТОВО — звёзды отправлены",
+    "delivered": "🎉 ГОТОВО — звёзды отправлены",
+    "failed": "❌ Ошибка — деньги вернут",
+    "reversed": "↩️ Возврат — деньги идут обратно",
+    "expired": "⌛ Время вышло — деньги вернут",
+    "held": "⏸ Приостановлен",
+    "cancelled": "🚫 Отменён",
+}
+
+
+@dp.message(Command("check"))
+async def check_order(message: types.Message):
+    """Статус заказа MyStars: /check номер_заказа"""
+    if message.from_user.id != ADMIN_ID:
+        return
+    parts = (message.text or "").split()
+    if len(parts) < 2:
+        await message.answer(
+            "Напиши номер заказа после команды.\n\n"
+            "Например:\n<code>/check 6cccdbf7-f76f-4bc2-87c1-8b14d4a6175e</code>",
+            parse_mode="HTML",
+        )
+        return
+    oid = parts[1].strip()
+    if not client:
+        await message.answer("❌ MYSTARS_API_KEY не задан")
+        return
+    note = await message.answer("⏳ Спрашиваю у MyStars...")
+    try:
+        order = await asyncio.to_thread(client.get_order, oid)
+    except Exception as e:
+        await note.edit_text(
+            f"❌ Не нашёл такой заказ\n\n"
+            f"{type(e).__name__}: {e}\n\n"
+            f"Проверь, что номер скопирован целиком."
+        )
+        return
+
+    human = MS_STATUS.get(order.status, order.status)
+    lines = [
+        f"🧾 <b>Заказ {oid[:8]}…</b>",
+        "",
+        f"Статус: <b>{human}</b>",
+    ]
+    if getattr(order, "quantity", None):
+        lines.append(f"Звёзд: {order.quantity}")
+    if getattr(order, "recipient", None):
+        lines.append(f"Получатель: @{order.recipient}")
+    if getattr(order, "price", None):
+        lines.append(f"Сумма: {order.price}")
+
+    st = order.status
+    if st in ("completed", "delivered"):
+        lines += ["", "Всё сделано. Проверь звёзды в профиле Telegram."]
+    elif st in ("expired", "reversed", "failed"):
+        lines += ["", "Заказ не прошёл. Деньги MyStars вернёт автоматически."]
+        lines += ["Сделай новый: <code>/stars ник 100</code>"]
+    elif st == "awaiting_payment":
+        lines += ["", "Деньги пока не дошли. Обычно 1–5 минут.",
+                  "Если прошло больше 15 — проверь комментарий в переводе."]
+
+    await note.edit_text("\n".join(lines), parse_mode="HTML")
+
+
 @dp.message(Command("stars"))
 async def admin_stars(message: types.Message):
     """Ручной заказ звёзд: /stars ник 100
