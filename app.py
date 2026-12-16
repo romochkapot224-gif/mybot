@@ -24,6 +24,13 @@ ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))
 MYSTARS_API_KEY = os.environ.get("MYSTARS_API_KEY")
 CRYPTOBOT_API_TOKEN = os.environ.get("CRYPTOBOT_API_TOKEN")
 CRYPTO_API = "https://pay.crypt.bot/api"
+
+# xRocket Pay — основной приём крипты. Ключ даёт доступ к балансу приложения,
+# поэтому только в переменных Render, никогда в код и не в чат.
+XROCKET_API_KEY = os.environ.get("XROCKET_API_KEY", "")
+XROCKET_WEBHOOK_SECRET = os.environ.get("XROCKET_WEBHOOK_SECRET", "")
+XROCKET_API = "https://pay.xrocket.exchange"
+XROCKET_CURRENCY = os.environ.get("XROCKET_CURRENCY", "USDT")
 CARD_NUMBER = os.environ.get("CARD_NUMBER", "2204 3212 6487 2797")
 SBP_PHONE = os.environ.get("SBP_PHONE", "+79145475641")
 BANK_NAME = os.environ.get("BANK_NAME", "ОЗОН БАНК")
@@ -184,13 +191,13 @@ FAQ_TEXT = (
     "Нет и ещё раз нет. Для игр нужен только логин, ID или тег, для Telegram — @username. Пароль не запрашиваем никогда. Если кто-то просит его от имени магазина — это мошенники.\n\n"
 
     "<b>7. Что можно купить?</b>\n"
-    "🔥 Brawl Stars · 🎮 Steam · 🟥 Roblox · 🔫 PUBG Mobile · 🎯 Fortnite V-Bucks · ✈️ Telegram Stars и Premium · 🎬 услуги AI Studio.\n\n"
+    "🔥 Brawl Stars · 🎮 Steam · 🟥 Roblox · 🔫 PUBG Mobile · 🎯 Fortnite V-Bucks · ✈️ Telegram Stars и Premium · 🎬 услуги БАРМАФ Studio.\n\n"
 
     "<b>8. Оплатил, а товар не пришёл. Что делать?</b>\n"
     "Напиши в поддержку номер заказа. Проверим статус: либо довыдадим, либо вернём деньги. Без «подождите ещё неделю».\n\n"
 
     "<b>9. Какие способы оплаты?</b>\n"
-    "Карта, СБП и крипта (USDT через CryptoBot). После перевода жмёшь «Проверить оплату» — платёж проверяется, и заказ встаёт в очередь.\n\n"
+    "Карта, СБП и криптокошелёк (USDT). После перевода жмёшь «Проверить оплату» — платёж проверяется, и заказ встаёт в очередь.\n\n"
 
     "<b>10. Можно вернуть деньги?</b>\n"
     "Да, если заказ ещё не выполнен. После зачисления товара на аккаунт вернуть его невозможно — предупреждаем об этом заранее.\n\n"
@@ -791,7 +798,7 @@ def catalog_keyboard():
         [InlineKeyboardButton(text="🟥 Roblox", callback_data="roblox"), InlineKeyboardButton(text="🔫 PUBG", callback_data="pubg")],
         [InlineKeyboardButton(text="🎯 Fortnite", callback_data="fortnite")],
         [InlineKeyboardButton(text="✈️ Telegram", callback_data="telegram")],
-        [InlineKeyboardButton(text="🎬 AI Studio (Нейросети)", callback_data="ai_studio")],
+        [InlineKeyboardButton(text="🎭 БАРМАФ Studio", callback_data="ai_studio")],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data="back_to_main")],
     ])
 
@@ -868,6 +875,67 @@ async def mark_paid(oid, method):
     )
 
 
+def rub_to_usdt(rub: int) -> float:
+    """Рубли в USDT с округлением ВВЕРХ до сотых — чтобы курс никогда не съедал маржу."""
+    usdt = rub / USD_RUB
+    return round(int(usdt * 100 + 1) / 100, 2)
+
+
+async def create_xrocket_invoice(order):
+    """Счёт xRocket Pay. Валюта только крипта — рубли пересчитываем по USD_RUB."""
+    amount = rub_to_usdt(order["price"])
+    payload = {
+        "numPayments": 1,
+        "currency": XROCKET_CURRENCY,
+        "amount": amount,
+        "description": f"Заказ {order['id']} · {order['name']}",
+        "payload": str(order["id"]),
+        "expiredIn": 3600,
+        "commentsEnabled": False,
+    }
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.post(
+                f"{XROCKET_API}/tg-invoices",
+                json=payload,
+                headers={"Rocket-Pay-Key": XROCKET_API_KEY},
+                timeout=aiohttp.ClientTimeout(total=25),
+            ) as resp:
+                data = await resp.json()
+    except Exception as e:
+        print(f"XROCKET CREATE ERROR {order['id']}: {type(e).__name__}: {e}", flush=True)
+        return None
+    if not data.get("success"):
+        print(f"XROCKET CREATE FAIL {order['id']}: {data}", flush=True)
+        return None
+    return data.get("data")
+
+
+async def xrocket_invoice_status(invoice_id):
+    """Статус счёта: active / paid / partially_paid / expired / cancelled."""
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(
+                f"{XROCKET_API}/tg-invoices/{invoice_id}",
+                headers={"Rocket-Pay-Key": XROCKET_API_KEY},
+                timeout=aiohttp.ClientTimeout(total=20),
+            ) as resp:
+                data = await resp.json()
+        return (data.get("data") or {}).get("status")
+    except Exception as e:
+        print(f"XROCKET STATUS ERROR {invoice_id}: {type(e).__name__}: {e}", flush=True)
+        return None
+
+
+def xrocket_signature_ok(raw, signature, timestamp):
+    """Подпись xRocket: HMAC-SHA256(secret, "{Signature-Timestamp}.{raw body}") в hex."""
+    if not signature or not timestamp or not XROCKET_WEBHOOK_SECRET:
+        return False
+    message = f"{timestamp}.".encode() + raw
+    expected = hmac.new(XROCKET_WEBHOOK_SECRET.encode(), message, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature)
+
+
 async def create_crypto_invoice(order):
     payload = {
         "currency_type": "fiat",
@@ -906,7 +974,7 @@ async def start(message: types.Message):
         "Пополняем игры и Telegram без нервов: выбрал → оплатил → получил.\n\n"
         "🎮 Steam · 🔥 Brawl Stars · 🟥 Roblox · 🔫 PUBG · 🎯 Fortnite\n"
         "✈️ Telegram Stars и 💎 Premium\n"
-        "🎬 AI Studio — нейросети на заказ\n\n"
+        "🎭 БАРМАФ Studio — музыка, фото и видео\n\n"
         "⚡ Заказы идут в порядке очереди, обычно 15–60 минут\n"
         f"{hours_note()}\n"
         "💳 Оплата: карта, СБП, крипта\n"
@@ -1023,14 +1091,20 @@ async def ai_studio_menu(callback: types.CallbackQuery):
     await callback.answer()
     await safe_delete(callback.message)
     text = (
-        "🎬 <b>AI Studio</b>\n\n"
-        "Мы используем современные нейросети, чтобы создавать уникальный контент на заказ!\n\n"
-        "Доступные услуги:\n"
-        "🎥 <b>Оживление фото:</b> Сделаем видео из твоего фото (от 300₽).\n"
-        "🎨 <b>Нейро-арт:</b> Сгенерируем аватарку или арт по твоему описанию (от 150₽).\n"
-        "📝 <b>Тексты и сценарии:</b> Напишем крутой текст для канала или видео (от 200₽).\n\n"
-        "👉 <b>Для заказа напиши нашему менеджеру:</b> @barmaf_khv\n"
-        "Пришли свое фото или описание, и мы обсудим детали!"
+        "🎭 <b>БАРМАФ Studio</b>\n\n"
+        "Творческая мастерская на базе нейросетей. Берём то, что обычно заказывают "
+        "у продакшена: только быстрее и без лишних согласований.\n\n"
+        "──────────────\n\n"
+        "🎵 <b>Музыка</b>\n"
+        "Треки, биты и звуковое оформление. Подберём настроение и сделаем под твой стиль.\n\n"
+        "🖼 <b>Фото</b>\n"
+        "Обработка и стилизация снимков, генерация арта по описанию. Аватарки, обложки, постеры.\n\n"
+        "🎬 <b>Видео</b>\n"
+        "Ролики для канала и Reels, оживление фотографий, монтаж с нуля.\n\n"
+        "──────────────\n\n"
+        "📩 <b>Заказать:</b> @barmaf_khv\n\n"
+        "Напиши менеджеру, что хочешь получить, — обсудим идею, сроки и стоимость. "
+        "Можно прислать примеры, на которые стоит ориентироваться."
     )
     await callback.message.answer(
         text,
@@ -1196,8 +1270,10 @@ async def process_id(message: types.Message, state: FSMContext):
     await state.clear()
 
     buttons = []
-    if CRYPTOBOT_API_TOKEN:
-        buttons.append([InlineKeyboardButton(text="🪙 Оплатить криптой (CryptoBot)", callback_data=f"pay_crypto_{oid}")])
+    if XROCKET_API_KEY:
+        buttons.append([InlineKeyboardButton(text="🪙 Оплатить криптокошельком", callback_data=f"pay_xr_{oid}")])
+    elif CRYPTOBOT_API_TOKEN:
+        buttons.append([InlineKeyboardButton(text="🪙 Оплатить криптой", callback_data=f"pay_crypto_{oid}")])
     buttons.append([InlineKeyboardButton(text="💳 Перевод на карту (Вручную)", callback_data=f"pay_card_{oid}")])
     buttons.append([InlineKeyboardButton(text="🏦 СБП (Вручную)", callback_data=f"pay_sbp_{oid}")])
 
@@ -1217,13 +1293,73 @@ async def process_id(message: types.Message, state: FSMContext):
     )
 
 
+@dp.callback_query(F.data.startswith("pay_xr_"))
+async def pay_xrocket(callback: types.CallbackQuery):
+    await callback.answer()
+    order = await get_user_order(callback, callback.data.removeprefix("pay_xr_"))
+    if not order:
+        return
+    await callback.message.answer("⏳ Создаю счёт...")
+    invoice = await create_xrocket_invoice(order)
+    if not invoice:
+        await callback.message.answer(
+            "❌ Не получилось создать счёт.\n"
+            "Попробуй ещё раз через минуту или выбери карту / СБП."
+        )
+        return
+    order["xr_invoice_id"] = str(invoice["id"])
+    order["method"] = "xrocket"
+    order["xr_amount"] = invoice.get("amount")
+    save_orders()
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="💸 Перейти к оплате", url=invoice["link"])],
+        [InlineKeyboardButton(text="🔄 Я оплатил, проверить", callback_data=f"xrcheck_{order['id']}")],
+    ])
+    await callback.message.answer(
+        f"К оплате: <b>{order['price']}₽</b>\n"
+        f"Сумма в счёте: <b>{invoice.get('amount')} {XROCKET_CURRENCY}</b>\n\n"
+        "Нажми кнопку и оплати. Если на кошельке пусто — пополни его там же "
+        "картой или через СБП, прямо внутри.\n\n"
+        "Как оплатишь — вернись и нажми «Я оплатил, проверить».",
+        reply_markup=keyboard,
+        parse_mode="HTML",
+    )
+
+
+@dp.callback_query(F.data.startswith("xrcheck_"))
+async def xrocket_check(callback: types.CallbackQuery):
+    oid = callback.data.removeprefix("xrcheck_")
+    order = await get_user_order(callback, oid)
+    if not order:
+        return
+    if order["status"] != "new":
+        await callback.answer("Заказ уже оплачен", show_alert=True)
+        return
+    if not order.get("xr_invoice_id"):
+        await callback.answer("Счёт не найден", show_alert=True)
+        return
+    await callback.answer("Проверяю...")
+    status = await xrocket_invoice_status(order["xr_invoice_id"])
+    if status == "paid":
+        await mark_paid(oid, "криптокошельком")
+        await safe_delete(callback.message)
+        return
+    names = {
+        "active": "Счёт ждёт оплаты",
+        "partially_paid": "Пришла часть суммы — доплати остаток",
+        "expired": "Время счёта истекло",
+        "cancelled": "Счёт отменён",
+    }
+    await callback.answer(names.get(status, f"Статус: {status}"), show_alert=True)
+
+
 @dp.callback_query(F.data.startswith("pay_crypto_"))
 async def pay_crypto(callback: types.CallbackQuery):
     await callback.answer()
     order = await get_user_order(callback, callback.data.removeprefix("pay_crypto_"))
     if not order:
         return
-    await callback.message.answer("⏳ Создаю счет в CryptoBot...")
+    await callback.message.answer("⏳ Создаю счет...")
     invoice = await create_crypto_invoice(order)
     if not invoice:
         await callback.message.answer("❌ Ошибка при создании счета. Попробуй позже или выбери ручную оплату.")
@@ -1559,6 +1695,25 @@ async def crypto_setup_webhook() -> None:
         print(f"CRYPTO SETUP ERROR: {type(e).__name__}: {e}", flush=True)
 
 
+async def xrocket_poller():
+    """Страховка: раз в минуту проверяет неоплаченные счета xRocket.
+    Если вебхук дошёл — заказ уже оплачен, и проверка ничего не делает."""
+    await asyncio.sleep(25)
+    while True:
+        try:
+            pending = [o for o in orders.values()
+                       if o.get("xr_invoice_id") and o.get("status") == "new"
+                       and o.get("method") == "xrocket"]
+            if pending and XROCKET_API_KEY:
+                for o in pending[:10]:
+                    status = await xrocket_invoice_status(o["xr_invoice_id"])
+                    if status == "paid":
+                        await mark_paid(o["id"], "криптокошельком (проверка)")
+        except Exception as e:
+            print(f"XR POLLER ERROR: {type(e).__name__}: {e}", flush=True)
+        await asyncio.sleep(60)
+
+
 async def crypto_poller():
     """Страховка: раз в минуту проверяет неоплаченные счета CryptoBot.
     Если вебхук дошёл — заказ уже оплачен, и проверка ничего не делает."""
@@ -1585,6 +1740,26 @@ async def crypto_poller():
         except Exception as e:
             print(f"CRYPTO POLLER ERROR: {type(e).__name__}: {e}", flush=True)
         await asyncio.sleep(60)
+
+
+async def handle_xrocket_webhook(request):
+    """События xRocket Pay: подпись проверяется по заголовкам Signature / Signature-Timestamp."""
+    raw = await request.read()
+    sig = request.headers.get("Signature")
+    ts = request.headers.get("Signature-Timestamp")
+    if not xrocket_signature_ok(raw, sig, ts):
+        print(f"XR WEBHOOK: подпись не сошлась (sig={bool(sig)}, ts={bool(ts)})", flush=True)
+        return web.Response(status=401, text="bad signature")
+    try:
+        data = json.loads(raw)
+        invoice = data.get("data") or {}
+        if invoice.get("status") == "paid":
+            oid = str(invoice.get("payload") or "")
+            if oid:
+                await mark_paid(oid, "криптокошельком")
+    except Exception as e:
+        print(f"XR WEBHOOK ERROR: {type(e).__name__}: {e}", flush=True)
+    return web.Response(text="OK")
 
 
 async def handle_ping(request):
@@ -1621,6 +1796,14 @@ async def on_startup(app: web.Application):
     app["orders_sync"] = asyncio.create_task(orders_sync_loop())
     await crypto_setup_webhook()
     app["crypto_poller"] = asyncio.create_task(crypto_poller())
+    app["xrocket_poller"] = asyncio.create_task(xrocket_poller())
+    if XROCKET_API_KEY:
+        print(f"XR SETUP: ключ задан, счета в {XROCKET_CURRENCY}", flush=True)
+        print(f"XR SETUP: Webhook URL → {WEBHOOK_HOST}/xrocket_webhook", flush=True)
+        if not XROCKET_WEBHOOK_SECRET:
+            print("XR SETUP: секрет вебхука не задан — оплата пойдёт через проверку раз в минуту", flush=True)
+    else:
+        print("XR SETUP: ключ не задан — кнопка xRocket скрыта", flush=True)
     await apply_profile_status(force=True)
     app["profile_watcher"] = asyncio.create_task(profile_watcher())
 
@@ -1632,6 +1815,7 @@ def main():
     app.router.add_get("/ping", handle_ping)
     app.router.add_get("/faq", handle_faq_page)
     app.router.add_post("/crypto_webhook", handle_crypto_webhook)
+    app.router.add_post("/xrocket_webhook", handle_xrocket_webhook)
     app.router.add_post("/mystars_webhook", handle_mystars_webhook)
     app.on_startup.append(on_startup)
     web.run_app(app, host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
