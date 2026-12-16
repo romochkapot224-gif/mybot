@@ -878,6 +878,15 @@ async def mark_paid(oid, method):
     )
 
 
+def pretty_time(iso: str) -> str:
+    """ISO-время из API → «16.12, 18:01 (по хабаровскому)». Если не разобрать — как есть."""
+    try:
+        dt = datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(KHV_TZ)
+        return dt.strftime("%d.%m, %H:%M") + " (по хабаровскому)"
+    except Exception:
+        return iso
+
+
 def currency_label(code: str) -> str:
     """Как называть валюту закупки админу. Клиенту эти названия не показываем."""
     return "GRAM (TON)" if code == "ton" else "USDT в сети TON"
@@ -887,6 +896,27 @@ def rub_to_usdt(rub: int) -> float:
     """Рубли в USDT с округлением ВВЕРХ до сотых — чтобы курс никогда не съедал маржу."""
     usdt = rub / USD_RUB
     return round(int(usdt * 100 + 1) / 100, 2)
+
+
+async def xrocket_api(path, *, method="GET", body=None):
+    """Запрос к xRocket Pay. Возвращает (http_status, ответ_или_None)."""
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.request(
+                method,
+                f"{XROCKET_API}{path}",
+                json=body,
+                headers={"Rocket-Pay-Key": XROCKET_API_KEY},
+                timeout=aiohttp.ClientTimeout(total=25),
+            ) as resp:
+                status = resp.status
+                text = await resp.text()
+    except Exception as e:
+        return 0, {"error": f"{type(e).__name__}: {e}"}
+    try:
+        return status, json.loads(text)
+    except Exception:
+        return status, {"raw": text[:300]}
 
 
 async def create_xrocket_invoice(order):
@@ -901,22 +931,37 @@ async def create_xrocket_invoice(order):
         "expiredIn": 3600,
         "commentsEnabled": False,
     }
-    try:
-        async with aiohttp.ClientSession() as session:
-            async with session.post(
-                f"{XROCKET_API}/tg-invoices",
-                json=payload,
-                headers={"Rocket-Pay-Key": XROCKET_API_KEY},
-                timeout=aiohttp.ClientTimeout(total=25),
-            ) as resp:
-                data = await resp.json()
-    except Exception as e:
-        print(f"XROCKET CREATE ERROR {order['id']}: {type(e).__name__}: {e}", flush=True)
-        return None
-    if not data.get("success"):
-        print(f"XROCKET CREATE FAIL {order['id']}: {data}", flush=True)
+    status, data = await xrocket_api("/tg-invoices", method="POST", body=payload)
+    if not data or not data.get("success"):
+        print(f"XROCKET CREATE FAIL {order['id']} HTTP {status}: {data}", flush=True)
+        await notify_admin_invoice_error(order, status, data)
         return None
     return data.get("data")
+
+
+async def notify_admin_invoice_error(order, status, data):
+    """Пишет админу точную причину, чтобы не искать в логах."""
+    if not ADMIN_ID:
+        return
+    hints = {
+        401: "Ключ не передан или пустой.",
+        403: "Ключ не подходит — скорее всего взят не из приложения Rocket Pay.",
+        400: "API не принял параметры — обычно это валюта или сумма.",
+        404: "Приложение Rocket Pay не найдено.",
+    }
+    hint = hints.get(status, "Смотри текст ответа ниже.")
+    try:
+        await bot.send_message(
+            ADMIN_ID,
+            f"⚠️ <b>xRocket не создал счёт</b>\n\n"
+            f"HTTP: <b>{status}</b>\n"
+            f"Причина: {hint}\n\n"
+            f"Ответ API:\n<code>{json.dumps(data, ensure_ascii=False)[:600]}</code>\n\n"
+            f"Заказ {order['id']}, {order['price']}₽, {order.get('name', '')}",
+            parse_mode="HTML",
+        )
+    except Exception as e:
+        print(f"ADMIN NOTIFY ERROR: {e}", flush=True)
 
 
 async def xrocket_invoice_status(invoice_id):
@@ -973,6 +1018,77 @@ def crypto_signature_ok(raw, signature):
     secret = hashlib.sha256(CRYPTOBOT_API_TOKEN.encode()).digest()
     expected = hmac.new(secret, raw, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected, signature)
+
+
+@dp.message(Command("xrtest"))
+async def xrocket_diag(message: types.Message):
+    """Самопроверка подключения к xRocket. Только для админа."""
+    if message.from_user.id != ADMIN_ID:
+        return
+    key = XROCKET_API_KEY or ""
+    shown = f"{key[:6]}…{key[-4:]}" if len(key) > 12 else ("пустой" if not key else "слишком короткий")
+    lines = [f"🔑 Ключ: <code>{shown}</code> (длина {len(key)})", ""]
+
+    if not key:
+        lines.append("❌ Ключ не задан в Render — счёт создать нельзя.")
+        await message.answer("\n".join(lines), parse_mode="HTML")
+        return
+
+    # 1. Приложение
+    status, data = await xrocket_api("/app/info")
+    if status == 200 and data and data.get("success"):
+        info = data.get("data") or {}
+        name = info.get("name") or info.get("appName") or "—"
+        lines.append(f"✅ Приложение: <b>{name}</b>")
+        balances = info.get("balances") or info.get("accounts") or []
+        if balances:
+            lines.append("Балансы:")
+            for b in balances[:6]:
+                if isinstance(b, dict):
+                    lines.append(f"   • {b.get('currency')}: {b.get('balance') or b.get('amount')}")
+    else:
+        lines.append(f"❌ Приложение: HTTP {status}")
+        lines.append(f"<code>{json.dumps(data, ensure_ascii=False)[:300]}</code>")
+        lines.append("")
+        lines.append("Ключ взят не из приложения Rocket Pay — создай там и скопируй заново.")
+        await message.answer("\n".join(lines), parse_mode="HTML")
+        return
+
+    # 2. Валюта
+    status, data = await xrocket_api("/currencies/available")
+    usdt = None
+    if status == 200 and data and data.get("success"):
+        for c in (data.get("data") or {}).get("results", []):
+            if c.get("currency") == XROCKET_CURRENCY:
+                usdt = c
+                break
+    if usdt:
+        lines.append(f"✅ {XROCKET_CURRENCY} доступен, минимум счёта: {usdt.get('minInvoice')}")
+    else:
+        lines.append(f"⚠️ {XROCKET_CURRENCY} в списке не найден")
+
+    # 3. Пробный счёт на минимальную сумму
+    probe = {
+        "numPayments": 1,
+        "currency": XROCKET_CURRENCY,
+        "amount": 1.77,
+        "description": "Проверка подключения",
+        "payload": "diag",
+        "expiredIn": 300,
+    }
+    status, data = await xrocket_api("/tg-invoices", method="POST", body=probe)
+    lines.append("")
+    if status in (200, 201) and data and data.get("success"):
+        inv = data.get("data") or {}
+        lines.append(f"✅ Счёт создаётся: id {inv.get('id')}")
+        lines.append(f"Ссылка: {inv.get('link')}")
+        st, _ = await xrocket_api(f"/tg-invoices/{inv.get('id')}", method="DELETE")
+        lines.append(f"Тестовый счёт отменён (HTTP {st})")
+    else:
+        lines.append(f"❌ Счёт НЕ создаётся: HTTP {status}")
+        lines.append(f"<code>{json.dumps(data, ensure_ascii=False)[:500]}</code>")
+
+    await message.answer("\n".join(lines), parse_mode="HTML")
 
 
 @dp.message(Command("prices"))
@@ -1572,11 +1688,12 @@ async def admin_fulfil(callback: types.CallbackQuery):
                 fee_note = f"Комиссия сети (уже в сумме): {fee.processing_fee} {fee.currency}\n"
             deadline = ""
             if getattr(res, "expires_at", None):
-                deadline = f"⏳ Оплатить до: <b>{res.expires_at}</b>\n"
+                deadline = f"⏳ Оплатить до: <b>{pretty_time(res.expires_at)}</b>\n"
             await callback.message.answer(
                 f"🧾 <b>MyStars заказ {oid}</b>\n"
                 f"Получатель: <b>{order['login']}</b>\n\n"
-                f"Оплати в MyStars: <b>{pay.amount_units} {currency_label(pay.currency)}</b>\n"
+                f"Оплати в MyStars: <b>{pay.amount} {pay.amount_units.upper()}</b> "
+                f"({currency_label(pay.currency)})\n"
                 f"Адрес: <code>{pay.pay_to_address}</code>\n"
                 f"Комментарий (memo): <code>{pay.memo}</code>\n"
                 f"{fee_note}{deadline}\n"
