@@ -1091,6 +1091,106 @@ async def xrocket_diag(message: types.Message):
     await message.answer("\n".join(lines), parse_mode="HTML")
 
 
+@dp.message(Command("stars"))
+async def admin_stars(message: types.Message):
+    """Ручной заказ звёзд: /stars ник 100
+    Показывает точную сумму, адрес и комментарий. Для теста и ручной выдачи."""
+    if message.from_user.id != ADMIN_ID:
+        return
+    parts = (message.text or "").split()
+    if len(parts) < 3:
+        await message.answer(
+            "Как пользоваться:\n\n"
+            "<code>/stars ник 100</code>\n\n"
+            "Например: <code>/stars fatty_jerry 100</code>",
+            parse_mode="HTML",
+        )
+        return
+    login = parts[1].lstrip("@")
+    try:
+        qty = int(parts[2])
+    except ValueError:
+        await message.answer("Количество звёзд должно быть числом, например 100")
+        return
+    if not client:
+        await message.answer("❌ MYSTARS_API_KEY не задан в Render")
+        return
+
+    note = await message.answer("⏳ Создаю заказ в MyStars...")
+    try:
+        res = await asyncio.to_thread(
+            client.create_order,
+            type="stars",
+            recipient=login,
+            quantity=qty,
+            payment_currency=MYSTARS_PAY_CURRENCY,
+        )
+    except Exception as e:
+        await note.edit_text(f"❌ MyStars не принял заказ\n{type(e).__name__}: {e}")
+        return
+
+    pay = res.payment
+    if not pay:
+        await note.edit_text(f"Заказ создан, но платить нечего. Статус: {res.status}")
+        return
+
+    fee_line = ""
+    if pay.fee and pay.fee.processing_fee:
+        fee_line = (
+            f"Из них комиссия сети: {pay.fee.processing_fee} USDT\n"
+            f"<i>(уже включена в сумму выше — отдельно доплачивать не надо)</i>\n"
+        )
+    deadline = pretty_time(res.expires_at) if getattr(res, "expires_at", None) else "—"
+
+    await note.edit_text(
+        f"⭐ <b>{qty} звёзд для @{login}</b>\n\n"
+        f"<b>СКОЛЬКО ОТПРАВИТЬ:</b>\n"
+        f"<code>{pay.amount}</code> USDT\n\n"
+        f"<b>КУДА (адрес):</b>\n"
+        f"<code>{pay.pay_to_address}</code>\n\n"
+        f"<b>КОММЕНТАРИЙ (обязательно!):</b>\n"
+        f"<code>{pay.memo}</code>\n\n"
+        f"{fee_line}"
+        f"Сеть: TON\n"
+        f"Оплатить до: {deadline}\n\n"
+        f"═══\n"
+        f"Без комментария деньги вернутся.\n"
+        f"После перевода звёзды придут сами за 2–5 минут.",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="📋 Скопировать адрес", callback_data=f"cp_addr_{res.order_id}"),
+        ]]),
+    )
+    # сохраняем адрес для кнопки копирования
+    cache_order_payment(res.order_id, pay)
+
+
+def cache_order_payment(order_id, pay):
+    if not hasattr(bot, "_pay_cache"):
+        bot._pay_cache = {}
+    bot._pay_cache[str(order_id)] = (pay.pay_to_address, pay.memo, str(pay.amount))
+
+
+@dp.callback_query(F.data.startswith("cp_addr_"))
+async def copy_address(callback: types.CallbackQuery):
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("Нет доступа", show_alert=True)
+        return
+    oid = callback.data.removeprefix("cp_addr_")
+    data = getattr(bot, "_pay_cache", {}).get(oid)
+    if not data:
+        await callback.answer("Данные потерялись — сделай /stars заново", show_alert=True)
+        return
+    addr, memo, amount = data
+    await callback.answer("Отправляю на копирование...")
+    await callback.message.answer(
+        f"<code>{addr}</code>\n\n"
+        f"<code>{memo}</code>\n\n"
+        f"Сумма: <code>{amount}</code> USDT",
+        parse_mode="HTML",
+    )
+
+
 @dp.message(Command("prices"))
 async def admin_prices(message: types.Message):
     """Закупка у MyStars против цен в каталоге. Только для админа."""
